@@ -78,13 +78,22 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   *from within MistUI*, dropbear runs **key-based only** (`PasswordAuth no`,
   root login gated, user-managed keys) — never a password login surface.
   Enabling it is itself gated behind a MistUI login.
-- **Physical recovery stays — for the owner.** OpenWrt failsafe
-  (hold-reset) and a bootloader reflash path are kept for un-bricking.
-  Today that path is the vendor U-Boot's, which is unauthenticated,
-  reachable from a browser tab, and memory-unsafe (§6 "To explore"); that
-  is a known gap, not the intended end state. Direction: recovery that
-  only the owner can use, with the boot chain treated as part of the
-  product.
+- **Physical recovery is wipe-first.** *Decided.* The bootloader's
+  hold-reset recovery stays — non-technical owners must be able to
+  un-brick without tools — but it erases the config/keys before it
+  accepts any image. The principle: a physical action can *reset* the
+  router, never *read* it or quietly change it. Someone with the device
+  can reflash it but leaves with no secrets, and the reset is itself the
+  evidence (the owner's passkey stops working, the wizard reappears).
+  No signing key: an owner-held key gets lost (→ SPI-clip recovery), and
+  a project-held key recreates the vendor's assured access. Known
+  weakness: wipe + flash a lookalike that the owner then re-provisions —
+  so the owner rule is "if it ever comes back reset, reflash it yourself
+  from a known-good image before restoring". The encrypted settings
+  backup (§5 item 8) keeps this from being miserable. Today the path is
+  still the vendor U-Boot's (unauthenticated, browser-reachable,
+  memory-unsafe — §6 "To explore"); wipe-first needs the replacement
+  bootloader.
 
 ### 4.2 Mechanism (minimal WebAuthn)
 
@@ -165,6 +174,18 @@ missing is something the user simply *cannot* configure (no LuCI fallback).
    (upload a sysupgrade image, validated with `sysupgrade --test` before
    the flash is offered; settings kept, `/etc/mistui` preserved via the
    package's keep.d entry). Both gated behind step-up re-auth (§4.2).
+8. **Encrypted settings backup** *(planned — required by wipe-first
+   recovery, §4.1).* Export/restore of the user's settings from the UI, so
+   a wipe costs a restore rather than a rebuild. Requirements: encrypted
+   and authenticated (a tampered or forged backup is rejected, not
+   applied — a backup is a config-injection path); no passphrase (§4.1
+   forbids passwords). Proposed, not decided: the browser derives the key
+   from the WebAuthn PRF extension of a registered passkey (RP ID
+   `mist.lan` survives a wipe, so the same passkey re-derives it), so the
+   key never lives on the router; AEAD over UCI config + the mistd store;
+   the device CA is regenerated rather than restored. Open: a fallback
+   when the passkey is lost (e.g. also wrapping under the 128-bit
+   recovery code); uneven PRF support across browsers/authenticators.
 
 Interface names (radio/AP/`lan`/`wan`) are read from `board.json`/UCI, never
 hardcoded — they vary per device (the Mango is swconfig: `eth0.1`/`eth0.2`,
@@ -324,20 +345,17 @@ while one is authorized.
        jack is exposed to that network.
   - *To explore — replace, don't patch:* a mainline-U-Boot board port
     for the Mango (MT7628 is supported upstream; no Mango board yet)
-    built with no console,
-    compiled-in env only (`CONFIG_ENV_IS_NOWHERE`), and a button path
-    that accepts only a signed FIT image (`CONFIG_FIT_SIGNATURE`) —
-    must fit the 192 KB `u-boot` partition. Open decision: who holds
-    the recovery signing key (owner-generated at provisioning, or the
-    project — which would recreate the vendor's assured access). Also:
+    built with no console, compiled-in env only
+    (`CONFIG_ENV_IS_NOWHERE`), and **wipe-first** button recovery
+    (§4.1, decided) — must fit the 192 KB `u-boot` partition. The
+    recovery page needs a per-page one-time token plus an Origin check
+    (closes cross-site flashing) and bounded buffers. Also:
     permanent SPI-NOR write-protect of the bootloader region
     (irreversible, chip-dependent); a mistd tripwire hashing `mtd0`/
     `mtd1` at boot; encrypting secrets at rest. Hard limit: MT7628 has
     no hardware root of trust, so an SPI clip always wins — the goal is
     raising the bar from "hold a button" to "open the case with tools"
-    and making it evident. Any replacement recovery must check origin
-    (or have no browser-facing surface at all, e.g. TFTP of a signed
-    image) and bound every buffer.
+    and making it evident.
   - First step: a read-only check script (dump-hash `mtd0`, print
     `mtd1`) run against the dev Mango.
 
