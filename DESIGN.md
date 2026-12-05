@@ -282,6 +282,18 @@ while one is authorized.
     is memory-mapped, so the overlay (WireGuard private key, on-device
     CA key, bbolt store — all plaintext) can be read out. This is the
     real cost of keeping the vendor's recovery as-is (§4.1).
+  - *Serial console detail* (GL's prebuilt binary). Banner prints the
+    stop string itself; no password option. Read: `md`/`spi read`/
+    `cp2ram` over the whole 16 MB flash (slow over serial — hours for a
+    full hex dump, minutes for the overlay). Write: `erase`/`cp`/
+    `spi write`, `setenv`+`saveenv` (persistent `bootcmd`). Execute:
+    `loadb`+`go`, and `tftpboot`+`bootm` — boot an attacker kernel from
+    RAM that copies the overlay out over Ethernet, then power-cycle:
+    **no flash change, so no hash or seal notices**. GL's `run lu/lf/lc`
+    TFTP-pulls and writes the bootloader / firmware / `factory` (MAC).
+    `httpd` starts the recovery page without the button. This is an
+    ordinary unlocked vendor console, not a GoodCloud-style backdoor —
+    but for a travel router the evil-maid case is the realistic one.
   - *What recovery mode does on the network* (`NetLoopHttpd`,
     `net/net.c:1860`, uIP stack): static `ipaddr` (default
     192.168.1.1), hard-coded /24, no gateway, no DHCP/DNS. Listens on
@@ -328,6 +340,45 @@ while one is authorized.
     image) and bound every buffer.
   - First step: a read-only check script (dump-hash `mtd0`, print
     `mtd1`) run against the dev Mango.
+
+- **Physical access to the OS (affects MistUI today). Undecided.** Two
+  paths need no bootloader work at all:
+  - *Serial root shell.* OpenWRT's `/usr/libexec/login.sh` drops the
+    serial console straight to a root shell unless
+    `system.@system[0].ttylogin='1'` — and `ttylogin` relies on a root
+    password, which §4.1 forbids. So today: open case + USB-UART →
+    root, no credential.
+  - *OpenWRT failsafe.* Reset button (or `f` on serial) during boot →
+    password-free root shell with the overlay mountable. It is also the
+    owner's un-brick path (§4.1), so removing it is not free.
+  - *What root (from either path, or the U-Boot console) realistically
+    yields:*
+    - Secrets: WireGuard private key (use the VPN as the user — past
+      traffic stays safe, WireGuard has forward secrecy); the on-device
+      CA key (name-constrained to `mist.lan`, but that is exactly the
+      admin origin — an on-path attacker can serve a trusted
+      `https://mist.lan` and relay a real WebAuthn login, getting a
+      session); the AP passphrase; saved uplink credentials. Passkey
+      public keys and the hashed recovery code are not useful.
+    - Persistence: a binary plus an `/etc/init.d` script and `rc.d`
+      link (procd), `rc.local`, crontab, hotplug or `uci-defaults`
+      hooks. Listing it in `/lib/upgrade/keep.d` (MistUI's own
+      mechanism) makes it survive keep-settings firmware updates.
+      Factory reset wipes the overlay; a modified squashfs needs a
+      reflash; `bootcmd` / bootloader changes survive both.
+    - What an implant does: it is the router, so it sees all LAN traffic
+      before the tunnel, can turn off the kill switch or DNS protection
+      while the UI still shows "protected", and can open its own
+      reverse shell — the GoodCloud scenario, with someone else holding
+      it.
+  - *Options (no decision yet):* serial login disabled in the image
+    (inittab) vs. gated some other way; failsafe kept vs. dropped vs.
+    replaced by an owner-proof path; encrypting secrets at rest (no
+    TPM on MT7628 — a key that lets the VPN come up unattended at boot
+    must live on the device, so real protection means the VPN waits for
+    the owner, e.g. a WebAuthn PRF unlock); a mistd self-check of
+    overlay contents (a rooted router can lie to it, so it only catches
+    clumsy tampering); tamper-evident seals.
 
 ## 7. Relationship to BubbleUI
 
