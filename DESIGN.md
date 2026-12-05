@@ -356,19 +356,35 @@ while one is authorized.
     no hardware root of trust, so an SPI clip always wins — the goal is
     raising the bar from "hold a button" to "open the case with tools"
     and making it evident.
+  - *The button leaks secrets today, case closed.* Vendor recovery
+    erases only as many bytes as the upload is long, from 0x50000
+    (`do_http_upgrade` → `raspi_erase_write`), and the overlay sits
+    after the installed image. Upload something small — OpenWRT's stock
+    `initramfs-kernel.bin` for this board — and the old overlay
+    survives; the uploaded Linux boots and reads it off flash. Minutes,
+    no tools. This is why the bootloader replacement is the priority:
+    locking serial alone buys little while this path exists.
   - First step: a read-only check script (dump-hash `mtd0`, print
     `mtd1`) run against the dev Mango.
 
-- **Physical access to the OS (affects MistUI today). Undecided.** Two
-  paths need no bootloader work at all:
+- **Physical access to the OS (affects MistUI today).** *Decided
+  sequencing:* serial lockdown — both the U-Boot console and OpenWRT's —
+  is targeted **after the bootloader is replaced**; the vendor
+  `bootstopkey` stopgap (a random 32-char stop string in `u-boot-env`,
+  read by `abortboot` before the `gl` fallback) is not being pursued.
+  Mechanisms are candidates, not decisions (see *Serial lockdown
+  candidates* below). Two paths need no bootloader work at all:
   - *Serial root shell.* OpenWRT's `/usr/libexec/login.sh` drops the
     serial console straight to a root shell unless
     `system.@system[0].ttylogin='1'` — and `ttylogin` relies on a root
     password, which §4.1 forbids. So today: open case + USB-UART →
     root, no credential.
   - *OpenWRT failsafe.* Reset button (or `f` on serial) during boot →
-    password-free root shell with the overlay mountable. It is also the
-    owner's un-brick path (§4.1), so removing it is not free.
+    password-free root shell with the overlay mountable — and
+    dropbear's failsafe hook (`dropbear.failsafe`) also starts
+    password-free SSH on the LAN, so it is a network root login too. It
+    is also the owner's un-brick path (§4.1), so removing it is not
+    free.
   - *What root (from either path, or the U-Boot console) realistically
     yields:*
     - Secrets: WireGuard private key (use the VPN as the user — past
@@ -397,6 +413,24 @@ while one is authorized.
     the owner, e.g. a WebAuthn PRF unlock); a mistd self-check of
     overlay contents (a rooted router can lie to it, so it only catches
     clumsy tampering); tamper-evident seals.
+  - *Serial lockdown candidates (after the bootloader replacement):*
+    - U-Boot: build without a command interpreter (`CONFIG_CMDLINE=n`,
+      booting via bootstd — confirm on MIPS/MT7628 in the port),
+      compiled-in env, optionally `CONFIG_SILENT_CONSOLE`. As far as we
+      know the MT7628 has no boot-ROM UART download mode, so a USB-UART
+      alone would then yield nothing.
+    - OpenWRT, all via Image Builder `FILES=` overrides: an
+      `/etc/inittab` without the `::askconsole:` line (no shell on
+      serial); failsafe either off (`pi_preinit_no_failsafe="y"` in
+      `/lib/preinit/00_preinit.conf`) or wipe-only (replace
+      `99_10_failsafe_login` and `99_10_failsafe_dropbear` with a hook
+      that runs `firstboot -y` and reboots). These override files owned
+      by base-files/dropbear, so the image build must assert the
+      overridden files are the expected ones on each OpenWRT bump.
+    - Kernel console output stays: output only, SysRq is off in
+      OpenWRT's kernel config, and `console=ttyS0` comes from the
+      prebuilt DTB anyway.
+    - Owner access for debugging: a separate dev image, not a UI toggle.
 
 ## 7. Relationship to BubbleUI
 
