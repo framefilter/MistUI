@@ -10,6 +10,13 @@ The north star: a non-technical traveler can flash stock OpenWRT, install
 one package, and get a clean UI for "connect my VPN, keep me private," with
 nothing to configure by hand.
 
+Being private and reasonably secure should be the easy default, which
+means making **opinionated decisions** on the user's behalf — and that
+reach extends below the OS to the **boot process**. A vendor bootloader
+that grants unauthenticated access is as much a hole in the product as a
+vendor cloud agent is; "we only ship the firmware" is not a boundary we
+hide behind (see §6 "To explore").
+
 ## 2. Hardware target
 
 Reference device: **GL.iNet GL-MT300N-V2 ("Mango")** — MediaTek MT7628,
@@ -71,10 +78,13 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   *from within MistUI*, dropbear runs **key-based only** (`PasswordAuth no`,
   root login gated, user-managed keys) — never a password login surface.
   Enabling it is itself gated behind a MistUI login.
-- **Physical recovery is preserved.** OpenWrt failsafe (hold-reset) and
-  U-Boot reflash are physical-access-only and intentionally kept for
-  un-bricking. The policy governs *network* access. (Under review: the
-  vendor U-Boot's recovery is unauthenticated — see §6 "To explore".)
+- **Physical recovery stays — for the owner.** OpenWrt failsafe
+  (hold-reset) and a bootloader reflash path are kept for un-bricking.
+  Today that path is the vendor U-Boot's, which is unauthenticated,
+  reachable from a browser tab, and memory-unsafe (§6 "To explore"); that
+  is a known gap, not the intended end state. Direction: recovery that
+  only the owner can use, with the boot chain treated as part of the
+  product.
 
 ### 4.2 Mechanism (minimal WebAuthn)
 
@@ -271,9 +281,38 @@ while one is authorized.
     stop string `gl` with `md`/`mm`/`erase`/`spi`/`loadb`+`go`; flash
     is memory-mapped, so the overlay (WireGuard private key, on-device
     CA key, bbolt store — all plaintext) can be read out. This is the
-    real cost of §4.1's "physical recovery is preserved".
-  - *To explore:* a mainline-U-Boot board port for the Mango (MT7628 is
-    supported upstream; no Mango board yet) built with no console,
+    real cost of keeping the vendor's recovery as-is (§4.1).
+  - *What recovery mode does on the network* (`NetLoopHttpd`,
+    `net/net.c:1860`, uIP stack): static `ipaddr` (default
+    192.168.1.1), hard-coded /24, no gateway, no DHCP/DNS. Listens on
+    TCP 80 only (`UIP_UDP 0`, `UIP_ACTIVE_OPEN 0`); answers ARP and
+    ping; never initiates. Serves five static pages and accepts
+    multipart POSTs named `firmware` / `uboot` / `art`. **No timeout** —
+    it runs until an upload completes (flash, reset) or Ctrl+C on
+    serial; a failed upload loops back to listening. Problems:
+    1. *Cross-site flashing.* No Origin/Referer check, and a multipart
+       POST is a CORS "simple request" (no preflight), so any page open
+       in the recovering person's browser (laptop on Wi-Fi + cable to
+       the router) can upload its own firmware. Recent Chrome gates
+       public→local requests behind a permission; not every browser
+       does. "Physical only" is really "physical, or the browser of
+       whoever is doing the recovery".
+    2. *Unbounded RAM write.* The firmware size check is commented out
+       (`httpd/httpd.c:215-222`); body bytes are `memcpy`'d to
+       0x81000000 with no upper limit (`httpd/httpd.c:568`), so a large
+       Content-Length overruns into relocated U-Boot near the top of
+       RAM → code execution in the bootloader. No new power today (the
+       page already flashes anything), but it means signatures cannot
+       be bolted onto this code: the parser is its own bypass. The flash
+       write itself *is* bounded (`raspi_erase_write`).
+    3. *WAN port reach unknown.* GL documents LAN-port recovery; the
+       repo's checked-in config isn't the Mango's, so whether the CPU
+       also answers on WAN is unresolved. Test: recovery mode, laptop on
+       WAN, ping 192.168.1.1. If yes, a router in recovery on a hotel
+       jack is exposed to that network.
+  - *To explore — replace, don't patch:* a mainline-U-Boot board port
+    for the Mango (MT7628 is supported upstream; no Mango board yet)
+    built with no console,
     compiled-in env only (`CONFIG_ENV_IS_NOWHERE`), and a button path
     that accepts only a signed FIT image (`CONFIG_FIT_SIGNATURE`) —
     must fit the 192 KB `u-boot` partition. Open decision: who holds
@@ -284,14 +323,17 @@ while one is authorized.
     `mtd1` at boot; encrypting secrets at rest. Hard limit: MT7628 has
     no hardware root of trust, so an SPI clip always wins — the goal is
     raising the bar from "hold a button" to "open the case with tools"
-    and making it evident.
+    and making it evident. Any replacement recovery must check origin
+    (or have no browser-facing surface at all, e.g. TFTP of a signed
+    image) and bound every buffer.
   - First step: a read-only check script (dump-hash `mtd0`, print
     `mtd1`) run against the dev Mango.
 
 ## 7. Relationship to BubbleUI
 
 Shared: visual language, UX patterns, the "above-UCI, vanilla-OpenWRT"
-philosophy, and the **access *policy*** (§4.1: WebAuthn gates everything, no
+philosophy, the **opinionated-defaults stance down to the boot process**
+(§1), and the **access *policy*** (§4.1: WebAuthn gates everything, no
 passwords, key-only SSH as a user option) — inherited from BubbleUI §5.1/§6.7.
 
 Not shared: (1) the backend — MistUI re-decides every backend choice for the
