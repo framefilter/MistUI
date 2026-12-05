@@ -73,7 +73,8 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   Enabling it is itself gated behind a MistUI login.
 - **Physical recovery is preserved.** OpenWrt failsafe (hold-reset) and
   U-Boot reflash are physical-access-only and intentionally kept for
-  un-bricking. The policy governs *network* access.
+  un-bricking. The policy governs *network* access. (Under review: the
+  vendor U-Boot's recovery is unauthenticated — see §6 "To explore".)
 
 ### 4.2 Mechanism (minimal WebAuthn)
 
@@ -247,6 +248,45 @@ while one is authorized.
   artifact feeding them, not a separate product. Optionally publish a feed
   for the OpenWRT firmware selector / ASU (its package list is also
   composition-time, so the sole-surface guarantee can hold there).
+
+### To explore
+
+- **Bootloader access assurance (vendor U-Boot).** Prompted by GL.iNet's
+  Dec 2026 admission that it opened root reverse shells on customer
+  routers during its GoodCloud breach response. The question: does the
+  *bootloader* give anyone assured access that survives flashing vanilla
+  OpenWRT? Findings from reading GL.iNet's published source
+  (`gl-inet/uboot-source-for_mtk` — MediaTek SDK U-Boot 1.1.3 + a
+  pepe2k-style web failsafe) and its prebuilt `uboot-mt300n-v2.bin`:
+  - *Remote:* none found. No network activity unless reset is held 5 s;
+    the kernel is booted unmodified; OpenWRT's mt76x8 kernel ignores
+    bootloader bootargs (`CONFIG_MIPS_CMDLINE_FROM_DTB=y`). Unverified
+    residue: the `u-boot-env` partition (`bootcmd` lives there and
+    survives an OpenWRT flash) and whether the bootloader on a given
+    unit matches the published binary (sha256
+    `d80c9fd3…a973a6`, first 122856 bytes of `mtd0`).
+  - *Physical:* assured, to anyone. Hold reset → an unauthenticated,
+    unsigned upload page that rewrites firmware, the bootloader itself
+    and `factory`. Open the case → a serial console behind the fixed
+    stop string `gl` with `md`/`mm`/`erase`/`spi`/`loadb`+`go`; flash
+    is memory-mapped, so the overlay (WireGuard private key, on-device
+    CA key, bbolt store — all plaintext) can be read out. This is the
+    real cost of §4.1's "physical recovery is preserved".
+  - *To explore:* a mainline-U-Boot board port for the Mango (MT7628 is
+    supported upstream; no Mango board yet) built with no console,
+    compiled-in env only (`CONFIG_ENV_IS_NOWHERE`), and a button path
+    that accepts only a signed FIT image (`CONFIG_FIT_SIGNATURE`) —
+    must fit the 192 KB `u-boot` partition. Open decision: who holds
+    the recovery signing key (owner-generated at provisioning, or the
+    project — which would recreate the vendor's assured access). Also:
+    permanent SPI-NOR write-protect of the bootloader region
+    (irreversible, chip-dependent); a mistd tripwire hashing `mtd0`/
+    `mtd1` at boot; encrypting secrets at rest. Hard limit: MT7628 has
+    no hardware root of trust, so an SPI clip always wins — the goal is
+    raising the bar from "hold a button" to "open the case with tools"
+    and making it evident.
+  - First step: a read-only check script (dump-hash `mtd0`, print
+    `mtd1`) run against the dev Mango.
 
 ## 7. Relationship to BubbleUI
 
