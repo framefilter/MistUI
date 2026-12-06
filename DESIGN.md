@@ -364,8 +364,10 @@ while one is authorized.
     survives; the uploaded Linux boots and reads it off flash. Minutes,
     no tools. This is why the bootloader replacement is the priority:
     locking serial alone buys little while this path exists.
-  - First step: a read-only check script (dump-hash `mtd0`, print
-    `mtd1`) run against the dev Mango.
+  - First step: `scripts/check-bootloader.py` (read-only: copies
+    `u-boot` / `u-boot-env` off the router, matches the image against
+    the published build, flags appended data and non-stock env vars) —
+    still to be run against the dev Mango.
 
 - **Physical access to the OS (affects MistUI today).** *Decided
   sequencing:* serial lockdown — both the U-Boot console and OpenWRT's —

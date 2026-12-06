@@ -7,6 +7,9 @@
 # Local dev database
 *.db
 
+# Bootloader dumps (scripts/check-bootloader.py) — device-specific
+/bootloader-dumps/
+
 # Editor / OS cruft
 .DS_Store
 *.swp
