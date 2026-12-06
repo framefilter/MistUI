@@ -205,6 +205,16 @@ async function refreshDash(wifiData) {
   $('vpn-status').textContent = v.ok
     ? (v.data.up ? (v.data.detail || 'connected') : 'disconnected')
     : 'status unavailable';
+  // No tunnel: say so instead of offering Connect/Disconnect, and lead
+  // with the import. The kill switch stays reachable only if it is on, so
+  // a switch left on (which blocks everything) can still be turned off.
+  const noVpn = c.ok && !c.data.configured;
+  const ksOn = ks.ok && !!ks.data.enabled;
+  if (ks.ok) $('killswitch').checked = ksOn;
+  $('vpn-none').classList.toggle('hidden', !noVpn);
+  $('vpn-controls').classList.toggle('hidden', noVpn);
+  $('vpn-status').classList.toggle('hidden', noVpn);
+  $('killswitch-row').classList.toggle('hidden', noVpn && !ksOn);
   if (c.ok && c.data.configured) {
     const s = c.data.summary || {};
     $('vpn-summary').textContent =
@@ -212,11 +222,10 @@ async function refreshDash(wifiData) {
       `tunnel routes ${(s.allowedIPs || []).join(', ') || 'n/a'}`;
     $('vpn-summary').classList.remove('hidden');
     $('vpn-import-details').open = false;
-  } else if (c.ok) {
-    $('vpn-summary').textContent = 'no tunnel configured yet';
-    $('vpn-summary').classList.remove('hidden');
+  } else if (noVpn) {
+    $('vpn-summary').classList.add('hidden');
+    $('vpn-import-details').open = true;
   }
-  if (ks.ok) $('killswitch').checked = !!ks.data.enabled;
   if (dn.ok) renderDNS(dn.data);
   refreshMaint();
   if (mm.ok) $('mac-mode').value = mm.data.mode;

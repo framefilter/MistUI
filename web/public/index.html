@@ -166,11 +166,17 @@
         <h2>VPN</h2>
         <p class="dim">WireGuard tunnel control.</p>
         <p id="vpn-summary" class="dim small hidden"></p>
-        <div class="row">
+        <div id="vpn-none" class="empty hidden">
+          <strong>No VPN available</strong>
+          <p class="dim small">No tunnel is configured, so traffic goes out
+          over the current network as it is. Import the WireGuard
+          configuration from your VPN provider below to add one.</p>
+        </div>
+        <div id="vpn-controls" class="row">
           <button id="vpn-up">Connect</button>
           <button id="vpn-down" class="ghost">Disconnect</button>
         </div>
-        <label class="row toggle">
+        <label id="killswitch-row" class="row toggle">
           <input type="checkbox" id="killswitch" />
           <span>Kill switch — without the tunnel, no traffic leaves at all</span>
         </label>

@@ -125,6 +125,18 @@ await shot('dashboard-phone-dark');
 await page.setViewportSize({ width: 1100, height: 900 });
 await page.emulateMedia({ colorScheme: 'light' });
 
+step('vpn: import a placeholder config');
+if (!(await page.locator('#vpn-none').isVisible())) console.log('!! expected the no-VPN state');
+// Throwaway keys and a documentation-range endpoint (RFC 5737): exercises
+// import and the configured state without a real server.
+const key = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+await page.fill('#vpn-conf', `[Interface]\nPrivateKey = ${key()}\nAddress = 10.66.0.2/32\n\n` +
+  `[Peer]\nPublicKey = ${key()}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.10:51820\n`);
+await page.click('#vpn-import');
+await page.locator('#vpn-controls').waitFor({ state: 'visible', timeout: 20000 });
+if (await page.locator('#vpn-none').isVisible()) console.log('!! no-VPN state still shown after import');
+await shot('dashboard-vpn-configured');
+
 step('lock + passkey unlock');
 await page.click('#lock');
 await page.locator('#view-login').waitFor({ state: 'visible' });

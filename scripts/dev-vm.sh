@@ -180,7 +180,8 @@ deploy() {
 		cat >/usr/bin/mistd && chmod +x /usr/bin/mistd' <"$VM_DIR/bin/mistd"
 	(cd "$ROOT/package/mistui/files" && tar cf - .) |
 		"${SSH[@]}" 'tar xf - -C / && sh /etc/uci-defaults/99-mistui && rm -f /etc/uci-defaults/99-mistui'
-	"${SSH[@]}" 'sleep 2; pgrep mistd >/dev/null && pgrep dnsmasq >/dev/null' ||
+	# dnsmasq restarts after the config change; give it time to come back.
+	"${SSH[@]}" 'for i in $(seq 20); do pgrep mistd >/dev/null && pgrep dnsmasq >/dev/null && exit 0; sleep 1; done; exit 1' ||
 		{ echo "!! mistd or dnsmasq not running; see: scripts/dev-vm.sh ssh logread" >&2; exit 1; }
 	echo ">> deployed — https://mist.lan/ (map mist.lan to 127.0.0.1)"
 }
