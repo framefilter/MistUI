@@ -100,10 +100,28 @@ func newTestServer(t *testing.T) (*httptest.Server, *http.Client) {
 	}
 	t.Cleanup(func() { st.Close() })
 	srv := New(st, vpn.NewUCIConnector(), netcfg.NewWiFi(), dns.NewService(dns.NewForwarder(dns.ListenAddr)), maint.NewService(), testRP, []string{testOrigin})
-	ts := httptest.NewServer(srv.api)
+	ts := newTLSTestServer(t, srv.api)
+	return ts, jarClient(ts)
+}
+
+// newTLSTestServer serves the API over HTTPS, as mistd does in production.
+// Session cookies are Secure, and before Go 1.26 the cookie jar only
+// returns Secure cookies over HTTPS (1.26 added a loopback exception), so a
+// plain-HTTP test server silently drops every session.
+func newTLSTestServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewTLSServer(h)
 	t.Cleanup(ts.Close)
+	return ts
+}
+
+// jarClient is a fresh client (its own cookie jar) that trusts ts's
+// certificate. A copy: ts.Client() returns one shared *http.Client.
+func jarClient(ts *httptest.Server) *http.Client {
 	jar, _ := cookiejar.New(nil)
-	return ts, &http.Client{Jar: jar}
+	c := *ts.Client()
+	c.Jar = jar
+	return &c
 }
 
 func post(t *testing.T, c *http.Client, url string, body any) (int, map[string]any) {
@@ -198,14 +216,13 @@ func TestProvisionLoginRecoveryFlow(t *testing.T) {
 	}
 
 	// A second, anonymous registration attempt must be refused.
-	anon := &http.Client{}
+	anon := ts.Client() // no cookie jar
 	if code, _ := post(t, anon, ts.URL+"/api/register/begin", nil); code != http.StatusForbidden {
 		t.Fatalf("anonymous register/begin after provisioning: %d, want 403", code)
 	}
 
 	// Passkey login from a fresh client.
-	jar, _ := cookiejar.New(nil)
-	fresh := &http.Client{Jar: jar}
+	fresh := jarClient(ts)
 	code, begin := post(t, fresh, ts.URL+"/api/login/begin", nil)
 	if code != http.StatusOK {
 		t.Fatalf("login/begin: %d", code)
@@ -234,8 +251,7 @@ func TestProvisionLoginRecoveryFlow(t *testing.T) {
 	}
 
 	// Recovery code works exactly once.
-	jar2, _ := cookiejar.New(nil)
-	rec := &http.Client{Jar: jar2}
+	rec := jarClient(ts)
 	if code, _ := post(t, rec, ts.URL+"/api/login/recovery", map[string]string{"code": recovery}); code != http.StatusOK {
 		t.Fatalf("recovery login: %d", code)
 	}
@@ -255,8 +271,7 @@ func TestProvisionLoginRecoveryFlow(t *testing.T) {
 		t.Fatalf("regenerate: %d %v", code, regen)
 	}
 	// …and the new one works for a different anonymous client.
-	jar3, _ := cookiejar.New(nil)
-	rec2 := &http.Client{Jar: jar3}
+	rec2 := jarClient(ts)
 	if code, _ := post(t, rec2, ts.URL+"/api/login/recovery", map[string]string{"code": newCode}); code != http.StatusOK {
 		t.Fatalf("regenerated recovery login: %d", code)
 	}
@@ -274,8 +289,7 @@ func TestLoginRejectsWrongOriginAndUnprovisioned(t *testing.T) {
 	register(t, c, ts.URL, f)
 
 	// Ceremony from a hostile origin must fail even with a valid signature.
-	jar, _ := cookiejar.New(nil)
-	fresh := &http.Client{Jar: jar}
+	fresh := jarClient(ts)
 	code, begin := post(t, fresh, ts.URL+"/api/login/begin", nil)
 	if code != http.StatusOK {
 		t.Fatalf("login/begin: %d", code)

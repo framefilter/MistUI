@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -48,10 +47,8 @@ func newDNSHarness(t *testing.T, reply string) (*httptest.Server, *http.Client, 
 		dns.NewServiceWithRunner(dns.NewForwarder(dns.ListenAddr), dnsRec),
 		maint.NewService(),
 		testRP, []string{testOrigin})
-	ts := httptest.NewServer(srv.api)
-	t.Cleanup(ts.Close)
-	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar}
+	ts := newTLSTestServer(t, srv.api)
+	c := jarClient(ts)
 	register(t, c, ts.URL, newFakeAuthenticator(t))
 	return ts, c, dnsRec, vpnRec
 }

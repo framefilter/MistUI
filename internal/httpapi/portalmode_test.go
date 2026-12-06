@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -50,10 +49,8 @@ func newPortalHarness(t *testing.T, reply string) *portalHarness {
 	h.srv.probe = func(context.Context) netcfg.PortalStatus {
 		return h.veredict.Load().(netcfg.PortalStatus)
 	}
-	h.ts = httptest.NewServer(h.srv.api)
-	t.Cleanup(h.ts.Close)
-	jar, _ := cookiejar.New(nil)
-	h.c = &http.Client{Jar: jar}
+	h.ts = newTLSTestServer(t, h.srv.api)
+	h.c = jarClient(h.ts)
 	register(t, h.c, h.ts.URL, newFakeAuthenticator(t))
 	return h
 }
