@@ -1,0 +1,128 @@
+// Drive the MistUI SPA end to end in headless Chromium against the dev VM
+// (scripts/dev-vm.sh), with a virtual WebAuthn authenticator standing in
+// for a phone/security key.
+//
+//   node scripts/vm/ui-smoke.mjs [screenshot-dir]
+//
+// The target must be FRESH (unprovisioned): `scripts/dev-vm.sh reset && up
+// && deploy`. Trust is established the way a user does it — the device CA
+// from /ca.pem goes into the NSS store Chromium reads (~/.pki/nssdb) —
+// because browsers refuse WebAuthn on any certificate error.
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+// require(), not import: a globally installed Playwright is found via
+// NODE_PATH, which ES-module resolution ignores.
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const BASE = 'https://mist.lan';
+const OUT = process.argv[2] || 'ui-smoke-out';
+mkdirSync(OUT, { recursive: true });
+
+// --- trust the device CA (fetched with the VM's own cert unverified, then pinned) ---
+const caPem = execFileSync('curl', ['-fsSk', '--noproxy', '*', '--resolve',
+  'mist.lan:443:127.0.0.1', `${BASE}/ca.pem`]).toString();
+const caFile = join(OUT, 'mistui-ca.pem');
+writeFileSync(caFile, caPem);
+const nssdb = `sql:${join(homedir(), '.pki', 'nssdb')}`;
+const nssdir = join(homedir(), '.pki', 'nssdb');
+if (!existsSync(join(nssdir, 'cert9.db'))) {
+  // Only on a missing store: -N on an existing one prompts on the tty.
+  mkdirSync(nssdir, { recursive: true });
+  execFileSync('certutil', ['-N', '-d', nssdb, '--empty-password'], { stdio: 'ignore' });
+}
+try { execFileSync('certutil', ['-D', '-d', nssdb, '-n', 'mistui-dev-vm'], { stdio: 'ignore' }); } catch {}
+execFileSync('certutil', ['-A', '-d', nssdb, '-n', 'mistui-dev-vm', '-t', 'C,,', '-i', caFile]);
+
+// If the host routes HTTPS through a proxy, keep it for everything except
+// the VM (QEMU forwards 127.0.0.1:443 to it).
+const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy;
+const browser = await chromium.launch({
+  args: ['--host-resolver-rules=MAP mist.lan 127.0.0.1'],
+  ...(envProxy ? { proxy: { server: envProxy, bypass: 'mist.lan,127.0.0.1' } } : {}),
+});
+const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
+const page = await ctx.newPage();
+const cdp = await ctx.newCDPSession(page);
+await cdp.send('WebAuthn.enable');
+await cdp.send('WebAuthn.addVirtualAuthenticator', {
+  options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true },
+});
+
+const consoleErrors = [];
+page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+page.on('dialog', async (d) => { consoleErrors.push(`dialog: ${d.message()}`); await d.dismiss(); });
+
+let n = 0;
+const shot = async (name) => {
+  const f = join(OUT, `${String(++n).padStart(2, '0')}-${name}.png`);
+  await page.screenshot({ path: f, fullPage: true });
+  console.log('screenshot', f);
+};
+const step = (s) => console.log('--', s);
+
+step('load + setup');
+await page.goto(BASE + '/');
+await page.locator('#view-setup').waitFor({ state: 'visible' });
+await shot('setup');
+await page.click('#setup-create');
+
+step('recovery code');
+await page.locator('#view-recovery').waitFor({ state: 'visible', timeout: 20000 });
+const code = (await page.textContent('#recovery-code')).trim();
+console.log('recovery code length', code.length);
+await shot('recovery');
+await page.click('#recovery-saved');
+
+step('wizard 1: travel network');
+await page.locator('#wiz-1').waitFor({ state: 'visible' });
+await page.fill('#wiz-ap-ssid', 'MistTravel');
+await page.fill('#wiz-ap-key', 'correct-horse-battery');
+await shot('wizard-ap');
+await page.click('#wiz-ap-save');
+
+step('wizard 2: uplink scan');
+await page.locator('#wiz-2').waitFor({ state: 'visible', timeout: 60000 });
+await page.click('#wiz-scan');
+await page.locator('#wiz-networks .net-item, #wiz-networks:has-text("fail")')
+  .first().waitFor({ timeout: 60000 });
+await shot('wizard-scan');
+const hotel = page.locator('#wiz-networks .net-item', { hasText: 'HotelGuest' });
+if (await hotel.count()) {
+  await hotel.first().click();
+  await page.click('#wiz-join-go');
+  // Joins and then probes for a portal; the VM's "hotel" has no internet,
+  // so expect the portal / offline path rather than step 3.
+  await page.waitForFunction(() => {
+    const o = document.getElementById('wiz-uplink-out');
+    return o && /connected|not connected|failed/.test(o.textContent);
+  }, null, { timeout: 90000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  await shot('wizard-join');
+} else {
+  console.log('HotelGuest not in scan results');
+}
+if (await page.locator('#wiz-2').isVisible()) await page.click('#wiz-skip-uplink');
+
+step('wizard 3: skip VPN');
+await page.locator('#wiz-3').waitFor({ state: 'visible' });
+await page.click('#wiz-skip-vpn');
+
+step('dashboard');
+await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
+await page.waitForTimeout(2000);
+await shot('dashboard');
+
+step('lock + passkey unlock');
+await page.click('#lock');
+await page.locator('#view-login').waitFor({ state: 'visible' });
+await page.click('#login-passkey');
+await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
+await shot('unlocked');
+
+console.log('console errors:', consoleErrors.length ? consoleErrors : 'none');
+await browser.close();
