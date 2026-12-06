@@ -361,6 +361,7 @@ for (const prefix of ['wiz', 'dash']) {
 
 function wizardStep(n) {
   $('wiz-step').textContent = n;
+  $('view-wizard').dataset.step = n;
   for (const i of [1, 2, 3]) $('wiz-' + i).classList.toggle('hidden', i !== n);
 }
 
@@ -381,7 +382,18 @@ $('wiz-scan').addEventListener('click', async () => {
   for (const n of (r.data.networks || []).sort((a, b) => b.signal - a.signal)) {
     const b = document.createElement('button');
     b.className = 'ghost net-item';
-    b.textContent = `${n.ssid}  (${n.signal} dBm${n.encryption === 'none' ? ', open' : ''})`;
+    const name = document.createElement('span');
+    name.className = 'ssid';
+    name.textContent = n.ssid;
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = `${n.encryption === 'none' ? 'open' : 'secured'} · ${n.signal} dBm`;
+    const bars = document.createElement('span');
+    bars.className = 'bars';
+    bars.dataset.level = n.signal >= -55 ? 4 : n.signal >= -65 ? 3 : n.signal >= -75 ? 2 : 1;
+    bars.append(...[1, 2, 3, 4].map(() => document.createElement('i')));
+    meta.append(bars);
+    b.append(name, meta);
     b.addEventListener('click', () => {
       $('wiz-join-ssid').textContent = n.ssid;
       $('wiz-join').classList.remove('hidden');

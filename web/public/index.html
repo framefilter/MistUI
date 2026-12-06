@@ -4,13 +4,24 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0b0e14" />
   <title>MistUI</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <main id="app">
     <header class="bar">
-      <span class="logo">≈ MistUI</span>
+      <span class="logo">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor" opacity=".08"/>
+          <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M7 12c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".45"/>
+            <path d="M7 17c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".75"/>
+            <path d="M7 22c3-2.4 6-2.4 9 0s6 2.4 9 0"/>
+          </g>
+        </svg>
+        MistUI
+      </span>
       <span class="bar-right">
         <span id="status" class="pill">checking…</span>
         <button id="lock" class="ghost small hidden">Lock</button>
@@ -19,6 +30,7 @@
 
     <!-- First boot: no credential exists yet (trust-on-first-use). -->
     <section id="view-setup" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
       <h2>Set up your router</h2>
       <p class="dim">This device has no owner yet. Create a passkey to claim
       it — that passkey (plus a one-time recovery code) will be the only way
@@ -35,6 +47,7 @@
 
     <!-- Shown exactly once, right after provisioning. -->
     <section id="view-recovery" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
       <h2>Your recovery code</h2>
       <p class="dim">Write this down and keep it offline. It is shown
       <strong>only now</strong>, works <strong>once</strong>, and is the only
@@ -47,6 +60,7 @@
 
     <!-- Provisioned, no session. -->
     <section id="view-login" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
       <h2>Unlock</h2>
       <p class="dim">Use your passkey to manage this router.</p>
       <div class="row">
@@ -69,9 +83,14 @@
     </section>
 
     <!-- First-boot wizard: authenticated, but the device isn't set up yet. -->
-    <div id="view-wizard" class="hidden">
+    <div id="view-wizard" class="hidden" data-step="1">
       <section class="card">
-        <h2>Set up — step <span id="wiz-step">1</span> of 3</h2>
+        <ol class="steps" aria-label="Setup progress">
+          <li>Your Wi-Fi</li>
+          <li>Internet</li>
+          <li>VPN</li>
+        </ol>
+        <p class="wiz-count">Step <span id="wiz-step">1</span> of 3</p>
 
         <div id="wiz-1">
           <h3>Name your router's own Wi-Fi</h3>
@@ -129,7 +148,7 @@
 
     <!-- Authenticated. -->
     <div id="view-dash" class="hidden">
-      <section class="card">
+      <section class="card wide">
         <h2>Network</h2>
         <p id="net-summary" class="dim small">—</p>
         <div id="dash-portal" class="hidden">
@@ -190,11 +209,13 @@
         <pre id="dns-status" class="out dim">—</pre>
       </section>
 
-      <section class="card">
+      <section class="card wide">
         <h2>Privacy</h2>
         <p class="dim">The MAC address and hostname are the identity hotel
         networks see. Rolling drops the current connection (and any portal
         sign-in), so it happens before joining a network.</p>
+        <div class="split">
+        <div>
         <label class="field">
           <span class="dim small">Appear as</span>
           <select id="mac-profile"></select>
@@ -202,6 +223,8 @@
         <p class="dim small">A device profile pairs a matching hardware
         vendor and hostname, so you blend in as that kind of phone rather
         than as an obviously-randomized address.</p>
+        </div>
+        <div>
         <label class="field">
           <span class="dim small">Change identity</span>
           <select id="mac-mode">
@@ -214,11 +237,15 @@
           <button id="roll-mac" class="ghost">Roll identity now</button>
         </div>
         <pre id="mac-out" class="out dim">—</pre>
+        </div>
+        </div>
       </section>
-      <section class="card">
+      <section class="card wide">
         <h2>Maintenance</h2>
         <p id="maint-board" class="dim small">—</p>
 
+        <div class="maint-grid">
+        <div>
         <h3>Recovery code</h3>
         <p class="dim small">Mints a fresh one-time recovery code and voids
         the old one. Requires a passkey touch.</p>
@@ -227,6 +254,8 @@
         </div>
         <pre id="regen-out" class="out code hidden"></pre>
 
+        </div>
+        <div>
         <h3>Firmware</h3>
         <p class="dim small">Upload a sysupgrade image for this exact device.
         It is verified before anything is written. Settings are kept.
@@ -241,6 +270,8 @@
           <button id="fw-flash" class="hidden">Flash firmware (touch required)</button>
         </div>
 
+        </div>
+        <div>
         <h3>Factory reset</h3>
         <p class="dim small">Erases everything: settings, passkeys, VPN
         config, the device certificate. The router reboots as if freshly
@@ -249,6 +280,8 @@
           <button id="factory-reset" class="danger">Factory reset…</button>
         </div>
         <pre id="reset-out" class="out dim hidden"></pre>
+        </div>
+        </div>
       </section>
     </div>
 

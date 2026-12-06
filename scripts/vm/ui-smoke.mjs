@@ -44,7 +44,9 @@ const browser = await chromium.launch({
   args: ['--host-resolver-rules=MAP mist.lan 127.0.0.1'],
   ...(envProxy ? { proxy: { server: envProxy, bypass: 'mist.lan,127.0.0.1' } } : {}),
 });
-const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
+// reducedMotion: screenshots shouldn't catch the cards' fade-in halfway.
+const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 },
+  deviceScaleFactor: 2, reducedMotion: 'reduce' });
 const page = await ctx.newPage();
 const cdp = await ctx.newCDPSession(page);
 await cdp.send('WebAuthn.enable');
@@ -116,6 +118,12 @@ step('dashboard');
 await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
 await page.waitForTimeout(2000);
 await shot('dashboard');
+await page.emulateMedia({ colorScheme: 'dark' });
+await shot('dashboard-dark');
+await page.setViewportSize({ width: 390, height: 844 });
+await shot('dashboard-phone-dark');
+await page.setViewportSize({ width: 1100, height: 900 });
+await page.emulateMedia({ colorScheme: 'light' });
 
 step('lock + passkey unlock');
 await page.click('#lock');
