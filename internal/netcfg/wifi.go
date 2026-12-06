@@ -264,10 +264,10 @@ func (w WiFi) upDevice(ctx context.Context) (string, error) {
 	if err := json.Unmarshal([]byte(out), &radios); err != nil {
 		return "", fmt.Errorf("wireless status parse: %w", err)
 	}
-	for _, r := range radios {
-		if !r.Up {
-			continue
-		}
+	// SetAP and JoinUplink always use radio0, so scan from it. Go map
+	// order is random: on a multi-radio device, taking "any up radio"
+	// would scan from a different radio than the one that joins.
+	if r, ok := radios["radio0"]; ok && r.Up {
 		for _, i := range r.Interfaces {
 			if i.Ifname != "" {
 				return i.Ifname, nil
