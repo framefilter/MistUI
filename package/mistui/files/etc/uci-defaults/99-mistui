@@ -7,7 +7,11 @@ set -e
 
 # Resolve the UI's hostname (the WebAuthn RP ID — a DNS name, never an IP)
 # to this router on the LAN.
-LAN_IP="$(uci -q get network.lan.ipaddr || echo 192.168.1.1)"
+# OpenWRT 24.10+ writes ipaddr as a CIDR list entry ('192.168.1.1/24');
+# dnsmasq rejects "address=/name/IP/len" and then refuses to start at all,
+# taking LAN DNS and DHCP down with it. Take the first address, bare.
+LAN_IP="$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)"
+[ -n "$LAN_IP" ] || LAN_IP=192.168.1.1
 if ! uci -q get dhcp.@dnsmasq[0].address | grep -q '/mist\.lan/'; then
 	uci add_list dhcp.@dnsmasq[0].address="/mist.lan/$LAN_IP"
 	uci commit dhcp
