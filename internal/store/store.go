@@ -183,14 +183,26 @@ func (s *Store) DeleteConfig(key string) error {
 	})
 }
 
-// A session record stores two timestamps, "<issued>|<lastSeen>", so the
-// policy layer can enforce both an idle timeout (from lastSeen) and an
-// absolute cap (from issued). See internal/httpapi for the durations.
+// A session record is "<issued>|<lastSeen>[|<kind>]", so the policy layer
+// can enforce both an idle timeout (from lastSeen) and an absolute cap
+// (from issued), and tell how the session was opened. See internal/httpapi
+// for the durations and kinds; a record without a kind is a passkey login.
 
-// PutSession creates (or replaces) a session with its issue and last-seen
-// times.
+// SessionPasskey is the kind of a session opened with a passkey.
+const SessionPasskey = "passkey"
+
+// PutSession creates (or replaces) a passkey session with its issue and
+// last-seen times.
 func (s *Store) PutSession(token string, issued, seen time.Time) error {
+	return s.PutSessionKind(token, SessionPasskey, issued, seen)
+}
+
+// PutSessionKind creates (or replaces) a session of the given kind.
+func (s *Store) PutSessionKind(token, kind string, issued, seen time.Time) error {
 	val := issued.Format(time.RFC3339) + "|" + seen.Format(time.RFC3339)
+	if kind != "" && kind != SessionPasskey {
+		val += "|" + kind
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketSessions).Put([]byte(token), []byte(val))
 	})
@@ -199,30 +211,42 @@ func (s *Store) PutSession(token string, issued, seen time.Time) error {
 // Session returns a token's issue and last-seen times. ok is false if the
 // token is absent or the record is unparseable (treated as invalid).
 func (s *Store) Session(token string) (issued, seen time.Time, ok bool, err error) {
+	issued, seen, _, ok, err = s.SessionInfo(token)
+	return issued, seen, ok, err
+}
+
+// SessionInfo is Session plus the session's kind.
+func (s *Store) SessionInfo(token string) (issued, seen time.Time, kind string, ok bool, err error) {
 	if token == "" {
-		return time.Time{}, time.Time{}, false, nil
+		return time.Time{}, time.Time{}, "", false, nil
 	}
 	err = s.db.View(func(tx *bolt.Tx) error {
 		v := tx.Bucket(bucketSessions).Get([]byte(token))
 		if v == nil {
 			return nil
 		}
-		i, s, found := bytesCut(v, '|')
+		i, rest, found := bytesCut(v, '|')
 		if !found {
 			return nil
 		}
+		sn, k, hasKind := bytesCut(rest, '|')
 		it, e1 := time.Parse(time.RFC3339, string(i))
-		st, e2 := time.Parse(time.RFC3339, string(s))
+		st, e2 := time.Parse(time.RFC3339, string(sn))
 		if e1 != nil || e2 != nil {
 			return nil
+		}
+		kind = SessionPasskey
+		if hasKind && len(k) > 0 {
+			kind = string(k)
 		}
 		issued, seen, ok = it, st, true
 		return nil
 	})
-	return issued, seen, ok, err
+	return issued, seen, kind, ok, err
 }
 
-// BumpSession advances a session's last-seen time (the idle-timeout slide).
+// BumpSession advances a session's last-seen time (the idle-timeout slide),
+// keeping its issue time and kind.
 func (s *Store) BumpSession(token string, seen time.Time) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSessions)
@@ -230,12 +254,15 @@ func (s *Store) BumpSession(token string, seen time.Time) error {
 		if v == nil {
 			return nil
 		}
-		issued, _, found := bytesCut(v, '|')
+		issued, rest, found := bytesCut(v, '|')
 		if !found {
 			return nil
 		}
-		// v (and issued) is bbolt-owned; build a fresh value to store.
+		// v (and its slices) is bbolt-owned; build a fresh value to store.
 		val := string(issued) + "|" + seen.Format(time.RFC3339)
+		if _, kind, hasKind := bytesCut(rest, '|'); hasKind {
+			val += "|" + string(kind)
+		}
 		return b.Put([]byte(token), []byte(val))
 	})
 }

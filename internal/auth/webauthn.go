@@ -25,6 +25,7 @@ const (
 // authenticator-data flag bits.
 const (
 	flagUserPresent  = 1 << 0
+	flagUserVerified = 1 << 2
 	flagAttestedCred = 1 << 6
 )
 
@@ -71,6 +72,13 @@ func VerifyAuthData(authData []byte, rpID string) error {
 		return errors.New("auth: user-present flag not set")
 	}
 	return nil
+}
+
+// UserVerified reports the UV flag: the authenticator checked who is
+// holding it (fingerprint, face, PIN), not just that someone touched it.
+// Call it only on authenticator data VerifyAuthData accepted.
+func UserVerified(authData []byte) bool {
+	return len(authData) > 32 && authData[32]&flagUserVerified != 0
 }
 
 // attestationObject is the CBOR envelope from navigator.credentials.create.

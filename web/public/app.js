@@ -115,7 +115,12 @@ function deviceLabel() {
 // --- WebAuthn ceremonies ---
 
 async function register(label = '') {
-  const begin = await api('POST', '/api/register/begin');
+  let begin = await api('POST', '/api/register/begin');
+  if (begin.status === 428) {
+    // Adding a passkey to a provisioned router: confirm it's you first.
+    await stepUp(begin.data.purpose);
+    begin = await api('POST', '/api/register/begin');
+  }
   if (!begin.ok) throw new Error(`begin: ${begin.status}`);
   const o = begin.data;
   const cred = await navigator.credentials.create({
@@ -170,10 +175,13 @@ async function loginPasskey() {
   if (!finish.ok) throw new Error(`finish: ${finish.status}`);
 }
 
-// stepUp runs the fresh-assertion ceremony (§4.2): one passkey touch, one
-// destructive action.
-async function stepUp() {
-  const begin = await api('POST', '/api/stepup/begin');
+// stepUp runs the fresh-assertion ceremony (§4.2). The passkey must verify
+// the person (fingerprint, face or PIN), not just register a touch.
+// purpose: 'action' (one destructive action), 'manage' (a few minutes of
+// adding and removing passkeys) or 'notice' (answering the recovery
+// notice, with a passkey from before it); the server's 428 names it.
+async function stepUp(purpose = 'action') {
+  const begin = await api('POST', '/api/stepup/begin', { purpose });
   if (!begin.ok) throw new Error(`step-up begin: ${begin.status}`);
   const o = begin.data;
   const cred = await navigator.credentials.get({
@@ -184,7 +192,7 @@ async function stepUp() {
         type: 'public-key',
         id: b64urlToBuf(id),
       })),
-      userVerification: 'preferred',
+      userVerification: 'required',
     },
   });
   const finish = await api('POST', '/api/stepup/finish', {
@@ -192,18 +200,35 @@ async function stepUp() {
     authenticatorData: b64(cred.response.authenticatorData),
     clientDataJSON: b64(cred.response.clientDataJSON),
     signature: b64(cred.response.signature),
+    purpose,
   });
+  if (finish.data.notVerified) {
+    const e = new Error('not verified');
+    e.name = 'NotVerifiedError';
+    throw e;
+  }
   if (!finish.ok) throw new Error(`step-up finish: ${finish.status}`);
 }
 
 // withStepUp calls a destructive endpoint, satisfying the 428 contract:
-// touch first, and if the credit lapsed anyway (expiry, daemon restart),
-// touch once more and retry.
+// confirm first, and if the credit lapsed anyway (expiry, daemon restart),
+// confirm once more and retry.
 async function withStepUp(method, path, body) {
-  await stepUp();
+  await stepUp('action');
   let r = await api(method, path, body);
   if (r.status === 428) {
-    await stepUp();
+    await stepUp(r.data.purpose);
+    r = await api(method, path, body);
+  }
+  return r;
+}
+
+// withConfirm calls a passkey-management endpoint: straight away if the
+// owner confirmed in the last few minutes, otherwise after confirming.
+async function withConfirm(method, path, body) {
+  let r = await api(method, path, body);
+  if (r.status === 428) {
+    await stepUp(r.data.purpose);
     r = await api(method, path, body);
   }
   return r;
@@ -284,6 +309,7 @@ async function refreshDash(wifiData) {
   if (dn.ok) renderDNS(dn.data);
   refreshMaint();
   refreshPasskeys();
+  refreshNotice();
   if (mm.ok) $('mac-mode').value = mm.data.mode;
   if (mp.ok) {
     const sel = $('mac-profile');
@@ -755,6 +781,8 @@ function passkeyError(e) {
       return 'The passkey prompt was cancelled or timed out. Try again.';
     case 'InvalidStateError':
       return 'This device already has a passkey for this router. Use another device or security key.';
+    case 'NotVerifiedError':
+      return 'That passkey only registered a touch. Use one that checks your fingerprint, face or PIN (on a security key, set a PIN first).';
     case 'SecurityError':
       return 'The browser refused passkeys here: it must fully trust this router\'s certificate first.';
     default:
@@ -851,6 +879,7 @@ $('pk-add').addEventListener('click', async (e) => {
     if (!$('view-dash').classList.contains('hidden')) {
       say('pk-out', 'Passkey added.');
       refreshPasskeys();
+      refreshNotice();
     }
   }
 });
@@ -905,7 +934,7 @@ async function removePasskey(k, label, btn) {
   }
   busy(btn, true, 'Removing…');
   try {
-    const r = await withStepUp('POST', '/api/passkeys/remove', { id: k.id });
+    const r = await withConfirm('POST', '/api/passkeys/remove', { id: k.id });
     if (!r.ok) { say('pk-out', `Not removed: ${r.data.error || r.status}`); busy(btn, false); return; }
   } catch (e) {
     say('pk-out', passkeyError(e));
@@ -914,7 +943,74 @@ async function removePasskey(k, label, btn) {
   }
   say('pk-out', `Removed “${label}”. Anyone signed in with it has been signed out.`);
   refreshPasskeys();
+  refreshNotice();
 }
+
+// --- the recovery notice ---
+//
+// After the recovery code is used, the owner is told at their next unlock.
+// Only a passkey they had before then can answer; "Not me" removes every
+// passkey added since and replaces the recovery code.
+
+const shortDate = (t) => new Date(t).toLocaleString(undefined,
+  { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const quoteList = (xs) => xs.map((x) => `“${x}”`).join(', ');
+let noticeBefore = [];
+
+async function refreshNotice() {
+  const epoch = viewEpoch;
+  const r = await api('GET', '/api/security/notice', null, { background: true });
+  if (epoch !== viewEpoch || !r.ok) return;
+  const n = r.data.notice;
+  const card = $('dash-security-notice');
+  card.classList.toggle('hidden', !n);
+  if (!n) return;
+  const added = (n.added || []).map((k, i) => k.label || `Passkey ${i + 1}`);
+  const before = noticeBefore = n.confirmWith || [];
+  if (n.yours) {
+    $('sn-title').textContent = 'You signed in with your recovery code';
+    $('sn-text').textContent = 'If you lost a passkey, remove it under Sign-in below, so whoever finds it cannot use it.';
+    $('sn-hint').textContent = `Passkeys from before: ${quoteList(before)}.`;
+    $('sn-actions').classList.add('hidden');
+    return;
+  }
+  $('sn-title').textContent = 'Your recovery code was used';
+  $('sn-text').textContent = `On ${shortDate(n.recoveryUsedAt)}, someone signed in with the recovery code` +
+    (added.length ? ` and added ${added.length === 1 ? 'the passkey' : 'the passkeys'} ${quoteList(added)}.` : '.') +
+    ' If that wasn\'t you, choose Not me: it removes ' +
+    (added.length ? (added.length === 1 ? 'that passkey' : 'those passkeys') + ', ' : '') +
+    'signs everyone else out and gives you a new recovery code.';
+  $('sn-hint').textContent = `To answer, use a passkey you had before then: ${quoteList(before)}. ` +
+    'Lost those too? Remove them under Sign-in and this notice goes away.';
+  $('sn-actions').classList.remove('hidden');
+}
+
+async function answerNotice(btn, path) {
+  busy(btn, true, 'Waiting for passkey…');
+  try {
+    const r = await withConfirm('POST', path);
+    if (r.status === 428) {
+      say('sn-out', 'That passkey was added after the recovery code was used, so it cannot answer. Use one you had before.');
+      return;
+    }
+    if (!r.ok) { say('sn-out', `Not done: ${r.data.error || r.status}`); return; }
+    $('sn-out').classList.add('hidden');
+    if (r.data.recoveryCode) {
+      showRecoveryCode(r.data.recoveryCode);
+      return;
+    }
+    refreshNotice();
+  } catch (e) {
+    say('sn-out', e && e.name === 'NotAllowedError'
+      ? `Cancelled, or none of ${quoteList(noticeBefore)} is on this device.`
+      : passkeyError(e));
+  } finally {
+    busy(btn, false);
+  }
+}
+
+$('sn-ack').addEventListener('click', (e) => answerNotice(e.target, '/api/security/notice/ack'));
+$('sn-reject').addEventListener('click', (e) => answerNotice(e.target, '/api/security/notice/reject'));
 
 // --- maintenance (§5 item 7) ---
 

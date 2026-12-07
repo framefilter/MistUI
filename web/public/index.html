@@ -182,6 +182,18 @@
 
     <!-- Authenticated. -->
     <div id="view-dash" class="hidden">
+      <section id="dash-security-notice" class="card wide notice hidden" aria-live="polite">
+        <div>
+          <h2 id="sn-title">Your recovery code was used</h2>
+          <p id="sn-text" class="dim"></p>
+          <p id="sn-hint" class="dim small"></p>
+          <pre id="sn-out" class="out dim hidden"></pre>
+        </div>
+        <div id="sn-actions" class="row">
+          <button id="sn-ack" class="ghost">That was me</button>
+          <button id="sn-reject" class="danger">Not me</button>
+        </div>
+      </section>
       <section id="dash-recovery-banner" class="card wide notice hidden">
         <div>
           <h2>No recovery code</h2>

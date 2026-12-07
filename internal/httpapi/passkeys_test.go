@@ -82,6 +82,13 @@ func TestRecoveryLoginThenNewPasskeyMintsCode(t *testing.T) {
 		t.Fatalf("session after re-keying: %v, want recoveryCode true", s)
 	}
 
+	// The recovery code bought exactly one registration: the next needs a
+	// confirmation, as from any passkey session.
+	if code, _ := post(t, rec, ts.URL+"/api/register/begin", nil); code != http.StatusPreconditionRequired {
+		t.Fatalf("second registration from a recovery session: %d, want 428", code)
+	}
+	confirm(t, rec, ts.URL, phone)
+
 	// With a code in place, adding another passkey must not replace it.
 	out = registerLabeled(t, rec, ts.URL, secondAuthenticator(t, "fake-cred-key"), "Key")
 	if _, has := out["recoveryCode"]; has {
@@ -97,6 +104,7 @@ func TestPasskeyListAndRemove(t *testing.T) {
 	laptop := newFakeAuthenticator(t)
 	registerLabeled(t, owner, ts.URL, laptop, "  Laptop\x07 ")
 	phone := secondAuthenticator(t, "fake-cred-phone")
+	confirm(t, owner, ts.URL, laptop)
 	registerLabeled(t, owner, ts.URL, phone, "Phone")
 
 	code, body := get(t, owner, ts.URL+"/api/passkeys")
@@ -114,11 +122,13 @@ func TestPasskeyListAndRemove(t *testing.T) {
 	thief := jarClient(ts)
 	loginPasskey(t, thief, ts.URL, phone)
 
-	// Removing is destructive: step-up first.
-	if code, _ := post(t, owner, ts.URL+"/api/passkeys/remove", map[string]string{"id": phoneID}); code != http.StatusPreconditionRequired {
-		t.Fatalf("remove without step-up: %d, want 428", code)
+	// The owner's confirmation from adding the phone still covers
+	// removing it; a fresh session has none.
+	other := jarClient(ts)
+	loginPasskey(t, other, ts.URL, laptop)
+	if code, b := post(t, other, ts.URL+"/api/passkeys/remove", map[string]string{"id": phoneID}); code != http.StatusPreconditionRequired || b["purpose"] != "manage" {
+		t.Fatalf("remove without confirming: %d %v, want 428 manage", code, b)
 	}
-	stepUp(t, owner, ts.URL, laptop)
 	if code, b := post(t, owner, ts.URL+"/api/passkeys/remove", map[string]string{"id": phoneID}); code != http.StatusOK {
 		t.Fatalf("remove: %d %v", code, b)
 	}
@@ -144,7 +154,6 @@ func TestPasskeyListAndRemove(t *testing.T) {
 	}
 
 	// The last passkey stays.
-	stepUp(t, owner, ts.URL, laptop)
 	if code, _ := post(t, owner, ts.URL+"/api/passkeys/remove", map[string]string{"id": laptopID}); code != http.StatusConflict {
 		t.Fatalf("removing the last passkey: %d, want 409", code)
 	}

@@ -103,13 +103,37 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
 - **Trust-on-first-use registration.** Store the credential's COSE public
   key without verifying attestation — drops the heavy half of WebAuthn,
   keeps the binary small. Allowed anonymously only while the device is
-  unprovisioned; after that, only from a live session (adding a passkey).
+  unprovisioned; after that, only from a live session that has confirmed
+  it's the owner (below), or once from a recovery-code session.
 - **Passkey management.** Each passkey carries an owner-chosen label and
-  its registration date. The owner can list them and remove one (step-up
-  required); the last one cannot be removed, since with none the device
-  reads as unprovisioned and anyone nearby could claim it. Removing a
-  passkey ends every other session, because whoever holds a lost passkey
-  may be signed in with it.
+  its registration date. The owner can list them, add one and remove one;
+  the last one cannot be removed, since with none the device reads as
+  unprovisioned and anyone nearby could claim it. Removing a passkey ends
+  every other session, because whoever holds a lost passkey may be signed
+  in with it.
+- **"Confirm it's you" for managing sign-in.** Adding or removing a
+  passkey needs a step-up whose authenticator *verified* the person
+  (fingerprint, face or PIN: the UV flag), not a bare touch — otherwise
+  anyone holding an unlocked session (a borrowed laptop, a stolen cookie)
+  could add their own passkey and keep access after the session ends.
+  One confirmation opens a 5-minute window for that session (in memory),
+  so "add the new phone, remove the lost one" is one prompt. A
+  recovery-code session holds no passkey to confirm with, so it may
+  register exactly **one** passkey without confirming; doing so turns it
+  into an ordinary session (server-side session kinds: `passkey`,
+  `recovery`, `recovered`).
+- **Recovery notice.** The recovery code is a master key, so its use is
+  reported at the owner's next unlock: when it was used and which
+  passkeys were added since. Only a passkey registered *before* the code
+  was used can answer — "That was me" clears it; "Not me" removes every
+  passkey added since, signs out every other session and replaces the
+  recovery code (whoever used it was shown a fresh one). The session that
+  used the code sees guidance instead ("remove the passkey you lost"). If
+  no passkey from before remains — the owner removed the one they lost —
+  nobody is left to warn and the notice clears itself. The limit is
+  inherent: someone holding the recovery code can also remove the owner's
+  passkeys; the owner then finds out by being locked out, and the way
+  back is a factory reset.
 - **Cheap login.** Verify the ES256 assertion over
   `authenticatorData ‖ SHA-256(clientDataJSON)` (`internal/auth`).
 - **Recovery:** a single 128-bit recovery code, shown once, hashed at rest,
@@ -129,15 +153,17 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   `X-Mist-Background: 1`) do not slide the timeout, so an open tab cannot
   keep a session alive.
 - **Step-up re-auth:** destructive actions — factory reset, flashing
-  firmware, rotating the recovery code, removing a passkey, and (future)
-  enabling SSH — require
-  a *fresh* WebAuthn assertion, not merely a live session. A step-up
-  ceremony grants the session exactly **one** short-lived credit
-  (in-memory, 2-minute TTL); each gated endpoint consumes it. Endpoints
-  answer 428 when the credit is missing and the UI re-runs the ceremony,
-  so an expired credit or daemon restart costs one extra touch, never a
-  dead end. Recovery-code sessions hold no passkey and so cannot step up
-  until a new one is registered — which the recovery flow demands anyway.
+  firmware, rotating the recovery code, and (future) enabling SSH —
+  require a *fresh*, user-verified WebAuthn assertion, not merely a live
+  session. A step-up ceremony grants the session exactly **one**
+  short-lived credit (in-memory, 2-minute TTL); each gated endpoint
+  consumes it. The client names the step-up's purpose (`action`,
+  `manage`, `notice`); a credit and a management window do not stand in
+  for each other. Endpoints answer 428 with the purpose they need and the
+  UI re-runs the ceremony, so an expiry or daemon restart costs one extra
+  prompt, never a dead end. A passkey that cannot verify the person (a
+  U2F-only key, a security key without a PIN) can still unlock, but not
+  confirm; every platform passkey can.
 - **Hostname & TLS.** WebAuthn requires a secure context and a DNS-name
   RP ID (an IP is not a valid RP ID), so the UI lives at **`https://mist.lan`**:
   dnsmasq resolves `mist.lan` to the router's LAN address (uci-defaults).
@@ -294,16 +320,6 @@ while one is authorized.
   composition-time, so the sole-surface guarantee can hold there).
 
 ### To explore
-
-- **Should adding a passkey need step-up?** Today any live session can
-  register another passkey; removing one needs step-up. Someone who gets
-  hold of an unlocked session (a borrowed laptop, a stolen cookie) could
-  add their own passkey and keep access after the session ends. Requiring
-  step-up closes that for passkey sessions, but a recovery-code session
-  has no passkey to step up with, and getting one is the whole point of
-  the recovery flow. One possible shape: step-up for passkey sessions, and
-  recovery sessions allowed exactly one registration. That needs the
-  server to know which kind a session is (today it doesn't). Undecided.
 
 - **Bootloader access assurance (vendor U-Boot).** Prompted by GL.iNet's
   Dec 2026 admission that it opened root reverse shells on customer

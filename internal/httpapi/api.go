@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,9 @@ type Server struct {
 	origins []string
 	chals   *ttlSet // outstanding ceremony challenges
 	stepUps *ttlSet // one-shot step-up credits, keyed by session token
+	// verified holds each session's "confirmed it's you" window (confirm.go).
+	verified *verifiedSet
+	regMu    sync.Mutex // serializes registrations
 
 	// Portal-mode machinery (§5.1): the watch goroutine, its wake-up
 	// channel, an injectable prober, and the last human-readable outcome.
@@ -52,6 +56,7 @@ func New(st *store.Store, conn vpn.Connector, wifi netcfg.WiFi, dnsSvc *dns.Serv
 		rpID: rpID, origins: origins,
 		chals:      newTTLSet(challengeTTL),
 		stepUps:    newTTLSet(stepUpTTL),
+		verified:   newVerifiedSet(),
 		portalKick: make(chan struct{}, 1),
 		probe:      defaultProbe,
 	}
@@ -77,7 +82,10 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/stepup/finish", s.requireSession(s.stepUpFinish))
 	m.HandleFunc("POST /api/recovery/regenerate", s.requireSession(s.requireStepUp(s.recoveryRegenerate)))
 	m.HandleFunc("GET /api/passkeys", s.requireSession(s.passkeyList))
-	m.HandleFunc("POST /api/passkeys/remove", s.requireSession(s.requireStepUp(s.passkeyRemove)))
+	m.HandleFunc("POST /api/passkeys/remove", s.requireSession(s.requireVerified(s.passkeyRemove)))
+	m.HandleFunc("GET /api/security/notice", s.requireSession(s.noticeGet))
+	m.HandleFunc("POST /api/security/notice/ack", s.requireSession(s.noticeAck))
+	m.HandleFunc("POST /api/security/notice/reject", s.requireSession(s.noticeReject))
 	m.HandleFunc("POST /api/vpn/import", s.requireSession(s.vpnImport))
 	m.HandleFunc("GET /api/vpn/config", s.requireSession(s.vpnConfig))
 	m.HandleFunc("POST /api/vpn/up", s.requireSession(s.vpnUp))

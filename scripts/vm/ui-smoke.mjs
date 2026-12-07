@@ -200,6 +200,12 @@ await page.click('#recovery-saved');
 await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
 await page.locator('#dash-recovery-banner').waitFor({ state: 'hidden', timeout: 15000 })
   .catch(() => console.log('!! no-recovery-code banner still shown'));
+// The session that used the code gets guidance, not "was this you?".
+await page.locator('#dash-security-notice').waitFor({ state: 'visible', timeout: 15000 })
+  .catch(() => console.log('!! no recovery notice after re-keying'));
+if (!/You signed in with your recovery code/.test(await page.textContent('#sn-title')))
+  console.log('!! recovery notice is not the "yours" variant');
+await shot('recovery-notice');
 
 step('remove the lost passkey');
 await page.locator('#pk-list li').nth(1).waitFor({ timeout: 10000 });
@@ -214,6 +220,10 @@ console.log('passkeys:', before, '->', await page.locator('#pk-list li').count()
   '|', (await page.textContent('#pk-out')).trim());
 await page.locator('#pk-list').scrollIntoViewIfNeeded();
 await shot('passkeys');
+// The lost passkey was the only one from before the recovery: the notice
+// has nobody left to warn and clears itself.
+await page.locator('#dash-security-notice').waitFor({ state: 'hidden', timeout: 10000 })
+  .catch(() => console.log('!! recovery notice still shown after removing the lost passkey'));
 
 } catch (e) {
   await onFailure(e);

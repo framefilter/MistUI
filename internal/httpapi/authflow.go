@@ -1,6 +1,7 @@
 // The WebAuthn ceremonies and recovery-code flow. Registration is
 // trust-on-first-use and only reachable while the device is unprovisioned
-// or from an authenticated session (adding a second passkey).
+// or from an authenticated session (adding another passkey: see
+// confirm.go for what that session must show first).
 package httpapi
 
 import (
@@ -84,12 +85,16 @@ func (s *Server) provisioned() bool {
 }
 
 func (s *Server) issueSession(w http.ResponseWriter) error {
+	return s.issueSessionKind(w, sessionPasskey)
+}
+
+func (s *Server) issueSessionKind(w http.ResponseWriter, kind string) error {
 	tok, err := auth.NewToken()
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	if err := s.store.PutSession(tok, now, now); err != nil {
+	if err := s.store.PutSessionKind(tok, kind, now, now); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -146,12 +151,32 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 // --- registration (TOFU) ---
 
+// mayRegister decides whether this request may add a passkey, answering
+// for it when not. Unprovisioned: anyone (TOFU). Otherwise a live session
+// that either holds the recovery code's one registration or has confirmed
+// with a verified passkey in the last few minutes (confirm.go).
+func (s *Server) mayRegister(w http.ResponseWriter, r *http.Request) (kind string, ok bool) {
+	if !s.provisioned() {
+		return "", true
+	}
+	if !s.sessionValid(r, false) {
+		http.Error(w, "already provisioned", http.StatusForbidden)
+		return "", false
+	}
+	kind = s.sessionKind(r)
+	if kind == sessionRecovery {
+		return kind, true
+	}
+	if _, ok := s.verified.get(sessionToken(r)); !ok {
+		needConfirm(w, purposeManage)
+		return "", false
+	}
+	return kind, true
+}
+
 func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
-	if s.provisioned() {
-		if !s.sessionValid(r, false) {
-			http.Error(w, "already provisioned", http.StatusForbidden)
-			return
-		}
+	if _, ok := s.mayRegister(w, r); !ok {
+		return
 	}
 	ch, err := s.chals.issue()
 	if err != nil {
@@ -185,12 +210,14 @@ type registerReq struct {
 }
 
 func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
+	// One registration at a time: the checks below (first passkey, the
+	// recovery session's single registration) must not race each other.
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
 	first := !s.provisioned()
-	if !first {
-		if !s.sessionValid(r, false) {
-			http.Error(w, "already provisioned", http.StatusForbidden)
-			return
-		}
+	kind, ok := s.mayRegister(w, r)
+	if !ok {
+		return
 	}
 	var req registerReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -211,8 +238,10 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Best effort: a passkey without a label still works.
+	// Full precision: the recovery notice compares this with the moment
+	// the code was used, which can be the same second.
 	_ = s.store.PutCredentialMeta(id, store.CredentialMeta{
-		Label: cleanLabel(req.Label), Added: time.Now().UTC().Truncate(time.Second),
+		Label: cleanLabel(req.Label), Added: time.Now().UTC(),
 	})
 
 	resp := map[string]any{"registered": true, "credentialId": id}
@@ -226,22 +255,43 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	} else if !have {
-		code, err := auth.NewToken()
+		code, err := s.mintRecoveryCode()
 		if err != nil {
-			http.Error(w, "internal", http.StatusInternalServerError)
-			return
-		}
-		if err := s.store.PutConfig(recoveryHashKey, auth.HashToken(code)); err != nil {
 			http.Error(w, "internal", http.StatusInternalServerError)
 			return
 		}
 		resp["recoveryCode"] = code
 	}
-	if err := s.issueSession(w); err != nil {
+	switch {
+	case first:
+		err = s.issueSession(w)
+	case kind == sessionRecovery:
+		// The recovery code's one registration is spent: the session
+		// becomes an ordinary one (that registered nothing else).
+		_ = s.store.DeleteSession(sessionToken(r))
+		err = s.issueSessionKind(w, sessionRecovered)
+	default:
+		// Adding from a confirmed session keeps it, and with it the open
+		// confirmation (so "remove the lost one" needs no second prompt).
+	}
+	if err != nil {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// mintRecoveryCode replaces the recovery code. The plaintext is returned
+// once, for the owner to write down; only its hash is stored.
+func (s *Server) mintRecoveryCode() (string, error) {
+	code, err := auth.NewToken()
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.PutConfig(recoveryHashKey, auth.HashToken(code)); err != nil {
+		return "", err
+	}
+	return code, nil
 }
 
 func (s *Server) hasRecoveryCode() (bool, error) {
@@ -372,7 +422,19 @@ func (s *Server) loginRecovery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
-	if err := s.issueSession(w); err != nil {
+	// Remember when, for the notice at the owner's next unlock. An earlier
+	// unanswered use stays the reference point.
+	if v, err := s.store.Config(recoveryUsedKey); err != nil {
+		http.Error(w, "internal", http.StatusInternalServerError)
+		return
+	} else if v == nil {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if err := s.store.PutConfig(recoveryUsedKey, []byte(now)); err != nil {
+			http.Error(w, "internal", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := s.issueSessionKind(w, sessionRecovery); err != nil {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
@@ -382,19 +444,47 @@ func (s *Server) loginRecovery(w http.ResponseWriter, r *http.Request) {
 // --- step-up re-auth (§4.2) ---
 //
 // Destructive actions require a FRESH WebAuthn assertion, not merely a live
-// session. A successful step-up ceremony grants the session exactly one
-// credit (stepUpTTL to spend it); each gated endpoint consumes it. The
-// endpoints answer 428 when the credit is missing, and the UI treats that
-// as "run the ceremony, then retry" — so an expired credit or a daemon
-// restart degrades to one extra touch, never a dead end. Sessions from the
-// recovery code hold no passkey and so cannot step up until a new one is
-// registered — which is exactly what the recovery flow demands anyway.
+// session, and the authenticator must have verified the person (UV:
+// fingerprint, face or PIN), not just seen a touch. What a step-up grants
+// depends on its purpose: for a destructive action, exactly one credit
+// (stepUpTTL to spend it), consumed by the gated endpoint; for managing
+// sign-in, a short window (confirm.go). Gated endpoints answer 428 with
+// the purpose they need, and the UI treats that as "run the ceremony,
+// then retry" — so an expiry or a daemon restart degrades to one extra
+// prompt, never a dead end.
+
+type stepUpReq struct {
+	loginReq
+	Purpose string `json:"purpose"`
+}
 
 func (s *Server) stepUpBegin(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.store.ListCredentialIDs()
-	if err != nil {
-		http.Error(w, "internal", http.StatusInternalServerError)
-		return
+	var req struct {
+		Purpose string `json:"purpose"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req) // an empty body is a plain step-up
+	var ids []string
+	if req.Purpose == purposeNotice {
+		// Only a passkey from before the recovery can answer its notice;
+		// offering the others would just fail after the prompt.
+		n, err := s.notice()
+		if err != nil {
+			http.Error(w, "internal", http.StatusInternalServerError)
+			return
+		}
+		if n == nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "nothing to answer"})
+			return
+		}
+		for _, k := range n.older {
+			ids = append(ids, k.ID)
+		}
+	} else {
+		var err error
+		if ids, err = s.store.ListCredentialIDs(); err != nil {
+			http.Error(w, "internal", http.StatusInternalServerError)
+			return
+		}
 	}
 	ch, err := s.chals.issue()
 	if err != nil {
@@ -407,7 +497,7 @@ func (s *Server) stepUpBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stepUpFinish(w http.ResponseWriter, r *http.Request) {
-	var req loginReq
+	var req stepUpReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -433,7 +523,20 @@ func (s *Server) stepUpFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "denied", http.StatusUnauthorized)
 		return
 	}
-	s.stepUps.grant(sessionToken(r))
+	// Checked after the signature, so the answer says nothing to a forger.
+	if !auth.UserVerified(req.AuthenticatorData) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error":       "not verified",
+			"notVerified": true,
+		})
+		return
+	}
+	switch req.Purpose {
+	case purposeManage, purposeNotice:
+		s.verified.grant(sessionToken(r), req.CredentialID)
+	default:
+		s.stepUps.grant(sessionToken(r))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"steppedUp": true})
 }
 
@@ -443,8 +546,7 @@ func (s *Server) requireStepUp(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.stepUps.consume(sessionToken(r)) {
 			// 428: the UI runs the step-up ceremony and retries.
-			writeJSON(w, http.StatusPreconditionRequired,
-				map[string]any{"stepUpRequired": true})
+			needConfirm(w, purposeAction)
 			return
 		}
 		next(w, r)
@@ -452,12 +554,8 @@ func (s *Server) requireStepUp(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) recoveryRegenerate(w http.ResponseWriter, r *http.Request) {
-	code, err := auth.NewToken()
+	code, err := s.mintRecoveryCode()
 	if err != nil {
-		http.Error(w, "internal", http.StatusInternalServerError)
-		return
-	}
-	if err := s.store.PutConfig(recoveryHashKey, auth.HashToken(code)); err != nil {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
