@@ -8,10 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/framefilter/mistui/internal/auth"
+	"github.com/framefilter/mistui/internal/store"
 )
 
 const (
@@ -160,16 +163,25 @@ func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"rpId":      s.rpID,
 		"challenge": ch,
 		"user":      map[string]string{"id": uid, "name": "MistUI Owner"},
-	})
+	}
+	// Adding a passkey: name the existing ones so the browser can refuse a
+	// duplicate on an authenticator that already holds one
+	// (excludeCredentials). Only a live session gets this far once
+	// provisioned, so the IDs go to no one new.
+	if ids, err := s.store.ListCredentialIDs(); err == nil && len(ids) > 0 {
+		resp["excludeCredentialIds"] = ids
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type registerReq struct {
 	ClientDataJSON    []byte `json:"clientDataJSON"`
 	AttestationObject []byte `json:"attestationObject"`
+	Label             string `json:"label"` // optional, e.g. "iPhone"
 }
 
 func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
@@ -198,11 +210,22 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
+	// Best effort: a passkey without a label still works.
+	_ = s.store.PutCredentialMeta(id, store.CredentialMeta{
+		Label: cleanLabel(req.Label), Added: time.Now().UTC().Truncate(time.Second),
+	})
 
 	resp := map[string]any{"registered": true, "credentialId": id}
-	if first {
-		// Provisioning: mint the single-use recovery code. The plaintext
-		// appears exactly once, in this response; only its hash is stored.
+	// Mint a single-use recovery code when none exists: at provisioning,
+	// and after the old one was spent on a recovery login — so the passkey
+	// the recovery flow demands also restores the way back in. An existing
+	// code is never replaced here; that needs step-up (recoveryRegenerate).
+	// The plaintext appears exactly once, in this response; only its hash
+	// is stored.
+	if have, err := s.hasRecoveryCode(); err != nil {
+		http.Error(w, "internal", http.StatusInternalServerError)
+		return
+	} else if !have {
 		code, err := auth.NewToken()
 		if err != nil {
 			http.Error(w, "internal", http.StatusInternalServerError)
@@ -219,6 +242,30 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) hasRecoveryCode() (bool, error) {
+	v, err := s.store.Config(recoveryHashKey)
+	return v != nil, err
+}
+
+// cleanLabel keeps a passkey label printable and short. It is the owner's
+// own text, shown back only to the owner, but still never trusted as
+// markup (the UI sets it with textContent).
+func cleanLabel(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		if n == 40 {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // --- login ---

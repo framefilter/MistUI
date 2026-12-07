@@ -4,6 +4,8 @@
 package store
 
 import (
+	"encoding/json"
+	"errors"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -13,7 +15,24 @@ var (
 	bucketCreds    = []byte("credentials")
 	bucketSessions = []byte("sessions")
 	bucketConfig   = []byte("config")
+	// Per-credential label and date, kept apart from the key material so
+	// credentials registered before it existed simply have none.
+	bucketCredMeta = []byte("credential_meta")
 )
+
+// ErrLastCredential refuses removing the only passkey: with none left the
+// device would read as unprovisioned and be claimable by whoever is
+// nearby (trust-on-first-use).
+var ErrLastCredential = errors.New("the last passkey cannot be removed")
+
+// ErrNotFound reports a credential ID that is not registered.
+var ErrNotFound = errors.New("not found")
+
+// CredentialMeta is what the owner sees about a passkey.
+type CredentialMeta struct {
+	Label string    `json:"label"`
+	Added time.Time `json:"added"`
+}
 
 // Store wraps a bbolt database with MistUI's buckets.
 type Store struct{ db *bolt.DB }
@@ -26,7 +45,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketCreds, bucketSessions, bucketConfig} {
+		for _, b := range [][]byte{bucketCreds, bucketSessions, bucketConfig, bucketCredMeta} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -84,6 +103,57 @@ func (s *Store) ListCredentialIDs() ([]string, error) {
 		})
 	})
 	return out, err
+}
+
+// PutCredentialMeta records a credential's label and registration time.
+func (s *Store) PutCredentialMeta(id string, m CredentialMeta) error {
+	v, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketCredMeta).Put([]byte(id), v)
+	})
+}
+
+// CredentialMetas returns the stored metadata keyed by credential ID.
+// Credentials registered before metadata existed are absent.
+func (s *Store) CredentialMetas() (map[string]CredentialMeta, error) {
+	out := map[string]CredentialMeta{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketCredMeta).ForEach(func(k, v []byte) error {
+			var m CredentialMeta
+			if json.Unmarshal(v, &m) == nil {
+				out[string(k)] = m
+			}
+			return nil
+		})
+	})
+	return out, err
+}
+
+// DeleteCredential removes a credential and its metadata. The count check
+// and the delete share one transaction, so two concurrent removals cannot
+// both pass the check and leave zero.
+func (s *Store) DeleteCredential(id string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCreds)
+		if b.Get([]byte(id)) == nil {
+			return ErrNotFound
+		}
+		// A cursor, not Stats(): Stats reads pages and can miss what this
+		// write transaction has not yet committed.
+		c := b.Cursor()
+		if k, _ := c.First(); k != nil {
+			if k2, _ := c.Next(); k2 == nil {
+				return ErrLastCredential
+			}
+		}
+		if err := b.Delete([]byte(id)); err != nil {
+			return err
+		}
+		return tx.Bucket(bucketCredMeta).Delete([]byte(id))
+	})
 }
 
 // PutConfig stores a small config value, e.g. the recovery-code hash.
@@ -174,6 +244,30 @@ func (s *Store) BumpSession(token string, seen time.Time) error {
 func (s *Store) DeleteSession(token string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketSessions).Delete([]byte(token))
+	})
+}
+
+// DeleteSessionsExcept removes every session but keep — removing a passkey
+// ends whatever sessions it may have opened, without logging out the
+// owner who removed it.
+func (s *Store) DeleteSessionsExcept(keep string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSessions)
+		var drop [][]byte
+		if err := b.ForEach(func(k, _ []byte) error {
+			if string(k) != keep {
+				drop = append(drop, append([]byte{}, k...))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, k := range drop {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

@@ -76,6 +76,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/stepup/begin", s.requireSession(s.stepUpBegin))
 	m.HandleFunc("POST /api/stepup/finish", s.requireSession(s.stepUpFinish))
 	m.HandleFunc("POST /api/recovery/regenerate", s.requireSession(s.requireStepUp(s.recoveryRegenerate)))
+	m.HandleFunc("GET /api/passkeys", s.requireSession(s.passkeyList))
+	m.HandleFunc("POST /api/passkeys/remove", s.requireSession(s.requireStepUp(s.passkeyRemove)))
 	m.HandleFunc("POST /api/vpn/import", s.requireSession(s.vpnImport))
 	m.HandleFunc("GET /api/vpn/config", s.requireSession(s.vpnConfig))
 	m.HandleFunc("POST /api/vpn/up", s.requireSession(s.vpnUp))
@@ -135,9 +137,15 @@ func sessionToken(r *http.Request) string {
 	return ""
 }
 
+// backgroundHeader marks the UI's own status polling. Such reads do not
+// slide the idle timeout, so an open dashboard tab still locks itself after
+// sessionIdle of no real use. Only GETs qualify: a change is always use.
+const backgroundHeader = "X-Mist-Background"
+
 func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.sessionValid(r, true) { // a real request; slide the idle timeout
+		slide := !(r.Method == http.MethodGet && r.Header.Get(backgroundHeader) == "1")
+		if !s.sessionValid(r, slide) { // a real request slides the idle timeout
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -155,7 +163,17 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	// Passive check — does not slide the idle timeout, so background polling
 	// can't keep a session alive.
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": s.sessionValid(r, false)})
+	ok := s.sessionValid(r, false)
+	resp := map[string]any{"authenticated": ok}
+	if ok {
+		// Whether a recovery code exists: false after one was spent, until
+		// a new passkey (or a step-up regenerate) mints the next.
+		have, err := s.hasRecoveryCode()
+		if err == nil {
+			resp["recoveryCode"] = have
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 const vpnSummaryKey = "vpn_summary"
