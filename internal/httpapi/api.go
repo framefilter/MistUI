@@ -267,10 +267,20 @@ func (s *Server) vpnDown(w http.ResponseWriter, r *http.Request) {
 func (s *Server) vpnStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	out, err := s.vpn.Status(ctx)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"up": false})
+	// up: the interface exists. connected: it has handshaked recently, so
+	// it is carrying traffic. On a network that blocks WireGuard a tunnel
+	// is up and never connected; the UI must not call that protected.
+	t, err := s.vpn.Tunnel(ctx)
+	if err != nil || !t.Up {
+		writeJSON(w, http.StatusOK, map[string]any{"up": false, "connected": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"up": out != "", "detail": out})
+	resp := map[string]any{"up": true, "connected": t.Connected(time.Now())}
+	if !t.Handshake.IsZero() {
+		resp["handshake"] = t.Handshake.UTC()
+	}
+	if out, err := s.vpn.Status(ctx); err == nil {
+		resp["detail"] = out
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

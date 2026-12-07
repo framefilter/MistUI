@@ -18,10 +18,16 @@ import (
 type cmdRecorder struct {
 	cmds  []string
 	reply string
+	// handshakes answers `wg show <iface> latest-handshakes` (and nothing
+	// else): "" is a tunnel that exists and has never handshaked.
+	handshakes string
 }
 
 func (r *cmdRecorder) Run(_ context.Context, name string, args ...string) (string, error) {
 	r.cmds = append(r.cmds, name+" "+strings.Join(args, " "))
+	if name == "wg" && len(args) > 0 && args[len(args)-1] == "latest-handshakes" {
+		return r.handshakes, nil
+	}
 	return r.reply, nil
 }
 

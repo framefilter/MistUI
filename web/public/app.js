@@ -282,7 +282,36 @@ async function refresh() {
 // page loaded?".
 // portal: undefined until the first internet check answers, null if the
 // check itself failed.
-const dash = { wifi: null, vpnUp: false, vpnConfigured: null, ks: false, portal: undefined };
+const dash = { wifi: null, vpnUp: false, vpnConfigured: null, ks: false, portal: undefined,
+  vpnLive: false, vpnHandshake: 0, vpnSince: 0 };
+
+// The tunnel existing is not the tunnel working: on a network that blocks
+// WireGuard it comes up, never handshakes, and carries nothing. The
+// server reports both; a fresh tunnel gets a few seconds to handshake
+// before it is called stuck.
+const VPN_GRACE_MS = 15000;
+
+function applyVpn(v) {
+  if (!v.ok) return;
+  const up = !!v.data.up;
+  if (up && !dash.vpnUp) dash.vpnSince = Date.now();
+  dash.vpnUp = up;
+  dash.vpnLive = !!v.data.connected;
+  dash.vpnHandshake = v.data.handshake ? Date.parse(v.data.handshake) : 0;
+}
+
+// 'down' | 'live' | 'connecting' | 'blocked' (never answered) | 'stale'
+function vpnState() {
+  if (!dash.vpnUp) return 'down';
+  if (dash.vpnLive) return 'live';
+  if (!dash.vpnHandshake && Date.now() - dash.vpnSince < VPN_GRACE_MS) return 'connecting';
+  return dash.vpnHandshake ? 'stale' : 'blocked';
+}
+
+function ago(t) {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 90 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+}
 
 async function refreshDash(wifiData) {
   // Like pollStatus: results that arrive after a view change are dropped.
@@ -298,7 +327,7 @@ async function refreshDash(wifiData) {
   if (epoch !== viewEpoch) return;
   if (c.ok) dash.vpnConfigured = !!c.data.configured;
   if (ks.ok) dash.ks = !!ks.data.enabled;
-  if (v.ok) dash.vpnUp = !!v.data.up;
+  applyVpn(v);
   renderVpn(v);
   if (c.ok && c.data.configured) {
     const s = c.data.summary || {};
@@ -350,10 +379,20 @@ function renderVpn(v) {
   $('vpn-controls').classList.toggle('hidden', noVpn);
   $('vpn-status').classList.toggle('hidden', noVpn);
   $('killswitch-row').classList.toggle('hidden', noVpn && !dash.ks);
-  if (v) {
-    $('vpn-status').textContent = !v.ok ? 'Status unavailable'
-      : v.data.up ? `Connected${v.data.detail ? ` · ${v.data.detail}` : ''}` : 'Disconnected';
-  }
+  if (!v) return;
+  if (!v.ok) { $('vpn-status').textContent = 'Status unavailable'; return; }
+  // Up and not connecting: the tunnel routes everything into itself, so
+  // nothing gets through until it connects or is disconnected.
+  const way = dash.ks
+    ? ' Nothing gets through until it connects. To use this network without the VPN, disconnect it and turn off the kill switch.'
+    : ' Nothing gets through until it connects. Disconnect it to use this network without the VPN.';
+  $('vpn-status').textContent = {
+    down: 'Disconnected',
+    live: `Connected · last handshake ${ago(dash.vpnHandshake)}`,
+    connecting: 'Connecting…',
+    blocked: 'Not connecting: the VPN server hasn\'t answered. This network may be blocking VPNs, or the server may be down.' + way,
+    stale: `Not responding: no answer from the VPN server since ${ago(dash.vpnHandshake)}.` + way,
+  }[vpnState()];
 }
 
 function renderNetwork(d) {
@@ -379,10 +418,13 @@ function renderProtection() {
 
   if (paused) return setStatus('Protections paused', 'warn');
   // Don't call it online on the strength of a Wi-Fi link alone.
-  if (p === undefined && !dash.vpnUp && w && w.uplinkUp) return setStatus('Checking connection…');
+  const vs = vpnState();
+  if (p === undefined && vs !== 'live' && w && w.uplinkUp) return setStatus('Checking connection…');
   if (p && p.captive && !p.online) return setStatus('Sign-in needed', 'warn');
   if (!online) return setStatus('No internet', 'err');
-  if (dash.vpnUp) return setStatus('Protected', 'ok');
+  if (vs === 'live') return setStatus('Protected', 'ok');
+  if (vs === 'connecting') return setStatus('Connecting VPN…');
+  if (vs !== 'down') return setStatus('VPN not connecting · no traffic', 'err');
   if (dash.vpnConfigured && dash.ks) return setStatus('VPN down · traffic blocked', 'warn');
   if (dash.vpnConfigured) return setStatus('VPN off', 'warn');
   return setStatus('Online · no VPN', 'warn');
@@ -415,7 +457,7 @@ async function pollStatus() {
   // Still on the same dashboard and refused: the session really lapsed.
   if ([w, v, ks].some((r) => r.status === 401)) { sessionLapsed(); return; }
   if (w.ok) renderNetwork(w.data);
-  if (v.ok) dash.vpnUp = !!v.data.up;
+  applyVpn(v);
   if (ks.ok) dash.ks = !!ks.data.enabled;
   renderVpn(v);
   // The portal check probes the internet, so only every fourth tick.
@@ -1114,20 +1156,21 @@ async function awaitReboot(outId) {
 }
 
 // ifup/ifdown are asynchronous in netifd — poll status until it settles.
-async function pollVpnStatus(wantUp, tries = 10) {
+// pollVpnStatus follows a Connect until the tunnel handshakes or is
+// called stuck, or a Disconnect until the tunnel is gone.
+async function pollVpnStatus(wantUp, tries = 20) {
   for (let i = 0; i < tries; i++) {
     const v = await api('GET', '/api/vpn/status');
-    if (v.ok && v.data.up === wantUp) {
-      dash.vpnUp = wantUp;
+    if (v.ok) {
+      applyVpn(v);
       renderVpn(v);
       renderProtection();
-      return;
+      const st = vpnState();
+      if (wantUp ? st !== 'down' && st !== 'connecting' : st === 'down') return;
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  $('vpn-status').textContent = wantUp
-    ? 'Still connecting. Check again shortly.'
-    : 'Still disconnecting…';
+  if (!wantUp) $('vpn-status').textContent = 'Still disconnecting…';
 }
 
 for (const [id, wantUp] of [['vpn-up', true], ['vpn-down', false]]) {

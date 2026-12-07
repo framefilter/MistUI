@@ -164,7 +164,10 @@ provision() {
 			commit wireless
 			commit network
 		UCI
-		/etc/init.d/network reload
+		# restart, not reload: netifd loads protocol handlers only when it
+		# starts, and wireguard.sh arrived after it did (an image has it
+		# built in). Without this, proto wireguard reads as none.
+		/etc/init.d/network restart
 		/etc/init.d/firewall reload >/dev/null 2>&1
 	EOF
 }

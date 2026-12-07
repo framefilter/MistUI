@@ -169,6 +169,25 @@ await page.locator('#vpn-controls').waitFor({ state: 'visible', timeout: 20000 }
 if (await page.locator('#vpn-none').isVisible()) console.log('!! no-VPN state still shown after import');
 await shot('dashboard-vpn-configured');
 
+step('vpn: a tunnel that never connects is not "Protected"');
+// The placeholder's endpoint is a documentation address: nothing answers,
+// as on a network that blocks WireGuard. The interface still comes up.
+await page.click('#vpn-up');
+await page.waitForFunction(() => /Connecting|Not connecting/.test(document.getElementById('vpn-status').textContent),
+  null, { timeout: 20000 }).catch(() => {});
+console.log('vpn status right after connect:', (await page.textContent('#vpn-status')).trim().slice(0, 60));
+await page.waitForFunction(() => /Not connecting/.test(document.getElementById('vpn-status').textContent),
+  null, { timeout: 40000 }).catch(() => console.log('!! never said the VPN is not connecting'));
+const pill = (await page.textContent('#status')).trim();
+if (/Protected/.test(pill)) console.log('!! pill claims protection with a dead tunnel:', pill);
+console.log('pill with a dead tunnel:', pill);
+await page.waitForFunction(() => !document.getElementById('vpn-up').disabled, null, { timeout: 10000 }).catch(() => {});
+await page.locator('#vpn-status').scrollIntoViewIfNeeded();
+await shot('vpn-not-connecting');
+await page.click('#vpn-down');
+await page.waitForFunction(() => /Disconnected/.test(document.getElementById('vpn-status').textContent),
+  null, { timeout: 20000 }).catch(() => console.log('!! never showed Disconnected'));
+
 step('dashboard: change network');
 await page.click('#net-change');
 await page.locator('#dash-networks .net-item').first().waitFor({ timeout: 60000 });
