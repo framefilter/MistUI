@@ -58,6 +58,28 @@
       </div>
     </section>
 
+    <!-- Right after a recovery-code login: the code is spent, so get a
+         passkey (and, with it, a new code) before anything else. -->
+    <section id="view-rekey" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
+      <h2>Register a new passkey</h2>
+      <p class="dim">You're in with your recovery code, and that code is now
+      used up. Register a passkey on this device so you can unlock next time.
+      A new recovery code comes with it.</p>
+      <label class="field">
+        <span>Name for this passkey</span>
+        <input id="rekey-label" maxlength="40" autocomplete="off" />
+      </label>
+      <div class="row">
+        <button id="rekey-create">Register passkey</button>
+        <button id="rekey-later" class="ghost">Not now</button>
+      </div>
+      <p class="dim small">Without one, this session is the only way in: once
+      it ends (15 minutes idle), the router can only be reset with its
+      button.</p>
+      <pre id="rekey-out" class="out dim hidden"></pre>
+    </section>
+
     <!-- Provisioned, no session. -->
     <section id="view-login" class="card hidden">
       <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
@@ -73,8 +95,8 @@
                  autocomplete="off" spellcheck="false" />
           <button id="login-recovery" class="ghost">Recover</button>
         </div>
-        <p class="dim small">The code works once. After recovering, register
-        a new passkey immediately — a fresh code is issued with it.</p>
+        <p class="dim small">The code works once. Next you'll register a
+        passkey on this device, which also gives you a new code.</p>
       </details>
       <p class="dim small">Browser refusing the passkey prompt? It must fully
       trust this router: <a href="/ca.pem">download the device
@@ -101,6 +123,7 @@
           <div class="row"><input id="wiz-ap-ssid" placeholder="a name for your router's network" maxlength="32" /></div>
           <div class="row"><input id="wiz-ap-key" type="password" placeholder="new password for it (8–63 chars)" /></div>
           <div class="row"><button id="wiz-ap-save">Create my network</button></div>
+          <pre id="wiz-ap-out" class="out dim hidden"></pre>
         </div>
 
         <div id="wiz-2" class="hidden">
@@ -120,6 +143,17 @@
             </div>
           </div>
           <pre id="wiz-uplink-out" class="out dim hidden"></pre>
+          <div id="wiz-offline" class="hidden">
+            <p class="warn-text">Connected, but this network isn't reaching
+            the internet yet. Some take a minute after joining. If it stays
+            like this, the network itself may be down, or this is the wrong
+            network. You can finish setup now and change networks later from
+            the dashboard.</p>
+            <div class="row">
+              <button id="wiz-offline-recheck" class="ghost">Check again</button>
+              <button id="wiz-offline-continue">Continue setup</button>
+            </div>
+          </div>
           <div id="wiz-portal" class="hidden">
             <p class="warn-text">This network requires a sign-in.</p>
             <div class="row">
@@ -148,9 +182,24 @@
 
     <!-- Authenticated. -->
     <div id="view-dash" class="hidden">
+      <section id="dash-recovery-banner" class="card wide notice hidden">
+        <div>
+          <h2>No recovery code</h2>
+          <p class="dim">The last one was used. If you lose access to your
+          passkeys now, the router can only be reset with its button. Add a
+          passkey on this device to get a new code.</p>
+        </div>
+        <button id="banner-add-passkey">Add a passkey</button>
+      </section>
       <section class="card wide">
         <h2>Network</h2>
-        <p id="net-summary" class="dim small">—</p>
+        <dl class="facts">
+          <div><dt>Your travel network</dt><dd id="net-ap">—</dd></div>
+          <div><dt>Internet via</dt><dd id="net-uplink">—</dd></div>
+        </dl>
+        <p id="dash-offline" class="warn-text hidden">Connected, but this
+        network isn't reaching the internet. It may be down, or need a
+        different network.</p>
         <div id="dash-portal" class="hidden">
           <p class="warn-text">Sign-in required on the current network.</p>
           <div class="row">
@@ -161,6 +210,49 @@
           </div>
         </div>
         <p id="dash-portal-note" class="dim small"></p>
+        <div class="row">
+          <button id="net-change" class="ghost">Change network</button>
+          <button id="net-edit-ap" class="ghost">Edit travel network</button>
+        </div>
+        <div id="dash-change" class="panel hidden">
+          <h3>Join a different network</h3>
+          <p class="dim small">Your devices stay on your travel network; only
+          the router's own connection to the internet changes.</p>
+          <div class="row">
+            <button id="dash-scan">Scan for networks</button>
+            <button id="dash-change-cancel" class="ghost">Cancel</button>
+          </div>
+          <div id="dash-networks"></div>
+          <div id="dash-join" class="hidden">
+            <p class="dim small">Joining <strong id="dash-join-ssid"></strong></p>
+            <div class="row">
+              <input id="dash-join-key" type="password" placeholder="password (empty if open network)" aria-label="Network password" />
+              <button id="dash-join-go">Join</button>
+            </div>
+          </div>
+          <pre id="dash-uplink-out" class="out dim hidden"></pre>
+        </div>
+        <div id="dash-ap" class="panel hidden">
+          <h3>Edit travel network</h3>
+          <p class="dim small">Devices on it disconnect when you save and need
+          the new name and password to rejoin, including this one if it's on
+          Wi-Fi.</p>
+          <div class="split">
+            <label class="field">
+              <span>Network name</span>
+              <input id="dash-ap-ssid" maxlength="32" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Password (8–63 characters)</span>
+              <input id="dash-ap-key" type="password" autocomplete="new-password" />
+            </label>
+          </div>
+          <div class="row">
+            <button id="dash-ap-save">Save</button>
+            <button id="dash-ap-cancel" class="ghost">Cancel</button>
+          </div>
+          <pre id="dash-ap-out" class="out dim hidden"></pre>
+        </div>
       </section>
       <section class="card">
         <h2>VPN</h2>
@@ -247,20 +339,40 @@
         </div>
       </section>
       <section class="card wide">
+        <h2>Sign-in</h2>
+        <p class="dim">Passkeys are the only way in. Keep two, say your phone
+        and a laptop or security key, so losing one isn't an emergency.</p>
+        <div class="split">
+          <div>
+            <h3>Passkeys</h3>
+            <ul id="pk-list" class="pk-list"></ul>
+            <label class="field">
+              <span>Name for a new passkey</span>
+              <input id="pk-label" maxlength="40" autocomplete="off" placeholder="e.g. Phone" />
+            </label>
+            <div class="row">
+              <button id="pk-add" class="ghost">Add a passkey</button>
+            </div>
+            <pre id="pk-out" class="out dim hidden"></pre>
+          </div>
+          <div>
+            <h3>Recovery code</h3>
+            <p id="recovery-state" class="dim small">A one-time code for when
+            every passkey is lost.</p>
+            <div class="row">
+              <button id="regen-recovery" class="ghost">Regenerate recovery code</button>
+            </div>
+            <pre id="regen-out" class="out code hidden"></pre>
+            <p id="regen-note" class="warn-text hidden">Write this down now. It
+            replaces the old code, is shown only once, and works once.</p>
+          </div>
+        </div>
+      </section>
+      <section class="card wide">
         <h2>Maintenance</h2>
         <p id="maint-board" class="dim small">—</p>
 
         <div class="maint-grid">
-        <div>
-        <h3>Recovery code</h3>
-        <p class="dim small">Mints a fresh one-time recovery code and voids
-        the old one. Requires a passkey touch.</p>
-        <div class="row">
-          <button id="regen-recovery" class="ghost">Regenerate recovery code</button>
-        </div>
-        <pre id="regen-out" class="out code hidden"></pre>
-
-        </div>
         <div>
         <h3>Firmware</h3>
         <p class="dim small">Upload a sysupgrade image for this exact device.

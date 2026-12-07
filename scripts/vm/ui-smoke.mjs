@@ -50,13 +50,23 @@ const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 },
 const page = await ctx.newPage();
 const cdp = await ctx.newCDPSession(page);
 await cdp.send('WebAuthn.enable');
-await cdp.send('WebAuthn.addVirtualAuthenticator', {
+const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
   options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
     hasUserVerification: true, isUserVerified: true },
 });
 
 const consoleErrors = [];
 page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+// Name refused requests: Chromium's console line for them has no URL.
+page.on('response', async (r) => {
+  if (r.status() !== 401) return;
+  // Was it refused with the session the page holds now, or an older one
+  // (a reply that outlived a lock/unlock)? Only the former is a lapse.
+  const sent = ((await r.request().allHeaders()).cookie || '').match(/mistui_session=([^;]+)/);
+  const now = (await ctx.cookies(BASE)).find((c) => c.name === 'mistui_session');
+  const which = !sent ? 'no cookie' : now && sent[1] === now.value ? 'CURRENT session' : 'an older session';
+  consoleErrors.push(`401 ${r.request().method()} ${new URL(r.url()).pathname} (during: ${currentStep}; ${which})`);
+});
 page.on('dialog', async (d) => { consoleErrors.push(`dialog: ${d.message()}`); await d.dismiss(); });
 
 let n = 0;
@@ -65,8 +75,27 @@ const shot = async (name) => {
   await page.screenshot({ path: f, fullPage: true });
   console.log('screenshot', f);
 };
-const step = (s) => console.log('--', s);
+let currentStep = '';
+const step = (s) => { currentStep = s; console.log('--', s); };
 
+// On any failure: a screenshot plus which view and status were showing.
+async function onFailure(e) {
+  await page.screenshot({ path: join(OUT, 'FAILED.png'), fullPage: true }).catch(() => {});
+  const state = await page.evaluate(() => ({
+    view: [...document.querySelectorAll('[id^="view-"]')]
+      .filter((v) => !v.classList.contains('hidden')).map((v) => v.id),
+    status: document.getElementById('status').textContent,
+    outs: [...document.querySelectorAll('pre.out:not(.hidden), .warn-text:not(.hidden)')]
+      .map((o) => `${o.id}: ${o.textContent.trim().slice(0, 160)}`),
+  })).catch(() => ({}));
+  console.log('!! FAILED:', e.message.split('\n')[0]);
+  console.log('   state:', JSON.stringify(state));
+  console.log('   console errors:', consoleErrors);
+  await browser.close();
+  process.exit(1);
+}
+
+try {
 step('load + setup');
 await page.goto(BASE + '/');
 await page.locator('#view-setup').waitFor({ state: 'visible' });
@@ -101,10 +130,13 @@ if (await hotel.count()) {
   // so expect the portal / offline path rather than step 3.
   await page.waitForFunction(() => {
     const o = document.getElementById('wiz-uplink-out');
-    return o && /connected|not connected|failed/.test(o.textContent);
+    return o && /connected|failed|couldn't/i.test(o.textContent);
   }, null, { timeout: 90000 }).catch(() => {});
-  await page.waitForTimeout(3000);
+  // The VM's hotel has no internet: expect the "no internet yet" state.
+  await page.locator('#wiz-offline, #wiz-portal').first()
+    .waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
   await shot('wizard-join');
+  if (await page.locator('#wiz-offline').isVisible()) await page.click('#wiz-offline-continue');
 } else {
   console.log('HotelGuest not in scan results');
 }
@@ -137,12 +169,55 @@ await page.locator('#vpn-controls').waitFor({ state: 'visible', timeout: 20000 }
 if (await page.locator('#vpn-none').isVisible()) console.log('!! no-VPN state still shown after import');
 await shot('dashboard-vpn-configured');
 
+step('dashboard: change network');
+await page.click('#net-change');
+await page.locator('#dash-networks .net-item').first().waitFor({ timeout: 60000 });
+await page.locator('#dash-change').scrollIntoViewIfNeeded();
+await shot('dashboard-change-network');
+await page.click('#dash-change-cancel');
+
 step('lock + passkey unlock');
 await page.click('#lock');
 await page.locator('#view-login').waitFor({ state: 'visible' });
 await page.click('#login-passkey');
 await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
 await shot('unlocked');
+
+step('lost passkey: recovery code, then a new passkey and a new code');
+await cdp.send('WebAuthn.clearCredentials', { authenticatorId }); // the passkey is gone
+await page.click('#lock');
+await page.locator('#view-login').waitFor({ state: 'visible' });
+await page.click('#view-login summary');
+await page.fill('#recovery-input', code);
+await page.click('#login-recovery');
+await page.locator('#view-rekey').waitFor({ state: 'visible', timeout: 20000 });
+await shot('rekey');
+await page.click('#rekey-create');
+await page.locator('#view-recovery').waitFor({ state: 'visible', timeout: 20000 });
+const code2 = (await page.textContent('#recovery-code')).trim();
+if (!code2 || code2 === code) console.log('!! no new recovery code after re-keying');
+await page.click('#recovery-saved');
+await page.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 });
+await page.locator('#dash-recovery-banner').waitFor({ state: 'hidden', timeout: 15000 })
+  .catch(() => console.log('!! no-recovery-code banner still shown'));
+
+step('remove the lost passkey');
+await page.locator('#pk-list li').nth(1).waitFor({ timeout: 10000 });
+const before = await page.locator('#pk-list li').count();
+const rm = page.locator('#pk-list li').first().locator('button');
+await rm.click();            // arms it
+await rm.click();            // confirms; then the passkey touch
+await page.locator('#pk-out').waitFor({ state: 'visible', timeout: 20000 });
+await page.waitForFunction((n) => document.querySelectorAll('#pk-list li').length === n,
+  before - 1, { timeout: 10000 }).catch(() => {});
+console.log('passkeys:', before, '->', await page.locator('#pk-list li').count(),
+  '|', (await page.textContent('#pk-out')).trim());
+await page.locator('#pk-list').scrollIntoViewIfNeeded();
+await shot('passkeys');
+
+} catch (e) {
+  await onFailure(e);
+}
 
 console.log('console errors:', consoleErrors.length ? consoleErrors : 'none');
 await browser.close();

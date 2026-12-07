@@ -183,6 +183,13 @@ deploy() {
 	# dnsmasq restarts after the config change; give it time to come back.
 	"${SSH[@]}" 'for i in $(seq 20); do pgrep mistd >/dev/null && pgrep dnsmasq >/dev/null && exit 0; sleep 1; done; exit 1' ||
 		{ echo "!! mistd or dnsmasq not running; see: scripts/dev-vm.sh ssh logread" >&2; exit 1; }
+	# The process is up before its TLS listener is: wait for the API itself.
+	local i
+	for i in $(seq 30); do
+		curl -fsSk --noproxy '*' --resolve "mist.lan:$UI_PORT:127.0.0.1" -o /dev/null \
+			"https://mist.lan:$UI_PORT/api/health" 2>/dev/null && break
+		sleep 1
+	done
 	echo ">> deployed — https://mist.lan/ (map mist.lan to 127.0.0.1)"
 }
 

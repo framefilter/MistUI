@@ -102,22 +102,35 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   allowed; any one suffices.
 - **Trust-on-first-use registration.** Store the credential's COSE public
   key without verifying attestation — drops the heavy half of WebAuthn,
-  keeps the binary small. Allowed only while the device is unprovisioned.
+  keeps the binary small. Allowed anonymously only while the device is
+  unprovisioned; after that, only from a live session (adding a passkey).
+- **Passkey management.** Each passkey carries an owner-chosen label and
+  its registration date. The owner can list them and remove one (step-up
+  required); the last one cannot be removed, since with none the device
+  reads as unprovisioned and anyone nearby could claim it. Removing a
+  passkey ends every other session, because whoever holds a lost passkey
+  may be signed in with it.
 - **Cheap login.** Verify the ES256 assertion over
   `authenticatorData ‖ SHA-256(clientDataJSON)` (`internal/auth`).
 - **Recovery:** a single 128-bit recovery code, shown once, hashed at rest,
   single-use, regenerable. No password recovery / email reset / backdoor —
   lose every credential *and* the code and the only path is factory reset.
+  A recovery login spends the code, and the UI then asks for a new passkey
+  first. Registering a passkey while no code exists mints the next one, so
+  recovering never leaves the owner without a way back in. An existing
+  code is never replaced that way: replacing one needs step-up.
 - Sessions: random 128-bit tokens in bbolt, `HttpOnly; Secure;
   SameSite=Strict` cookies. **Short-lived by design**: a 15-minute idle
   timeout (slid forward on each authenticated request) plus a 12-hour
   absolute cap, and a logout endpoint that revokes server-side. Because
   re-auth is a single WebAuthn touch, sessions are cheap to expire — an
   unattended browser loses access in minutes, not hours. Passive checks
-  (`/api/session`) do not slide the timeout, so polling cannot keep a
-  session alive.
+  (`/api/session`) and the dashboard's own status polling (GETs marked
+  `X-Mist-Background: 1`) do not slide the timeout, so an open tab cannot
+  keep a session alive.
 - **Step-up re-auth:** destructive actions — factory reset, flashing
-  firmware, rotating the recovery code, and (future) enabling SSH — require
+  firmware, rotating the recovery code, removing a passkey, and (future)
+  enabling SSH — require
   a *fresh* WebAuthn assertion, not merely a live session. A step-up
   ceremony grants the session exactly **one** short-lived credit
   (in-memory, 2-minute TTL); each gated endpoint consumes it. Endpoints
@@ -281,6 +294,16 @@ while one is authorized.
   composition-time, so the sole-surface guarantee can hold there).
 
 ### To explore
+
+- **Should adding a passkey need step-up?** Today any live session can
+  register another passkey; removing one needs step-up. Someone who gets
+  hold of an unlocked session (a borrowed laptop, a stolen cookie) could
+  add their own passkey and keep access after the session ends. Requiring
+  step-up closes that for passkey sessions, but a recovery-code session
+  has no passkey to step up with, and getting one is the whole point of
+  the recovery flow. One possible shape: step-up for passkey sessions, and
+  recovery sessions allowed exactly one registration. That needs the
+  server to know which kind a session is (today it doesn't). Undecided.
 
 - **Bootloader access assurance (vendor U-Boot).** Prompted by GL.iNet's
   Dec 2026 admission that it opened root reverse shells on customer

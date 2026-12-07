@@ -193,8 +193,47 @@ p  { margin: 6px 0 0; }
 .maint-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 14px; }
 .maint-grid > div { padding: 16px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; }
 @media (min-width: 820px) {
-  .maint-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; }
+  .maint-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
 }
+
+/* Network facts: label above value, side by side where they fit. */
+.facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 14px 0 0; }
+@media (min-width: 620px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.facts dt { font-size: 13px; font-weight: 500; color: var(--fg-dim); }
+.facts dd { margin: 2px 0 0; font-size: 17px; font-weight: 550; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+
+/* An inline task opened from a card (change network, edit Wi-Fi). */
+.panel {
+  margin-top: 18px;
+  padding: 18px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunk);
+  border: 1px solid var(--line);
+}
+.panel #dash-networks, .panel #dash-join { margin-top: 14px; }
+#dash-networks > div { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+
+/* Something the owner should act on, ahead of the cards. */
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg-elev));
+}
+.notice > div { flex: 1 1 320px; }
+.notice h2 { font-size: 17px; }
+
+.pk-list { list-style: none; margin: 10px 0 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.pk-list:empty { display: none; }
+.pk-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; }
+.pk-list li + li { border-top: 1px solid var(--line); }
+.pk-list li > div { display: flex; flex-direction: column; }
+.pk-name { font-weight: 550; overflow-wrap: anywhere; }
+
+button[aria-busy="true"] { cursor: progress; }
 
 /* --- text --- */
 
