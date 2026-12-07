@@ -24,7 +24,7 @@ tier:
 | Concern | BubbleUI | MistUI |
 |---|---|---|
 | Process model | four Go daemons | one binary (`mistd`) |
-| Store | SQLite (modernc) | bbolt (pure-Go, MIPS-friendly) |
+| Store | SQLite (modernc) | one JSON state file + in-memory sessions (jffs2-safe) |
 | Login | full WebAuthn library | minimal WebAuthn (trust-on-first-use, assertion verify only) |
 | Footprint (mipsle) | doesn't compile | ~7 MB raw, ~1.8 MB in a squashfs image |
 
@@ -45,7 +45,7 @@ ready-to-flash images (M3).
 
 ```
 cmd/mistd/            the daemon — main entrypoint
-internal/store/       bbolt-backed credential/session store
+internal/store/       credential/config state file + in-memory sessions
 internal/auth/        minimal WebAuthn (COSE parse + assertion verify)
 internal/vpn/         WireGuard: wg-quick conf import, applied as UCI (netifd)
 internal/dns/         encrypted DNS: embedded DoH forwarder + dnsmasq/firewall wiring
@@ -55,6 +55,7 @@ internal/httpapi/     HTTP API + embedded SPA mount
 web/                  the SPA (vanilla, embedded via go:embed)
 package/mistui/       OpenWRT package (Makefile, procd init, uci-defaults)
 scripts/dev-deploy.sh build for a target + deploy to a live router
+scripts/build-image.sh flashable image with MistUI baked in (Image Builder)
 scripts/dev-vm.sh     a disposable OpenWRT VM (QEMU) to run MistUI without a router
 scripts/vm/           VM helpers: serial-console shell, feed proxy, UI smoke test
 scripts/check-bootloader.py  read-only check of a router's U-Boot + its env
@@ -64,7 +65,7 @@ scripts/check-bootloader.py  read-only check of a router's U-Boot + its env
 
 ```sh
 go test ./...
-go run ./cmd/mistd -addr 127.0.0.1:8080 -db /tmp/mistui.db
+go run ./cmd/mistd -addr 127.0.0.1:8080 -db /tmp/mistui-state.json
 # browse http://127.0.0.1:8080
 ```
 
@@ -97,6 +98,14 @@ Then:
 ```sh
 ./scripts/dev-deploy.sh                       # build mipsle binary
 ROUTER=192.168.1.1 ./scripts/dev-deploy.sh    # build + scp + restart
+```
+
+To test what users actually get — MistUI baked into a flashable image, no
+LuCI — build one with the official Image Builder (downloaded and
+signature-checked on first run) and flash it with `sysupgrade -n`:
+
+```sh
+./scripts/build-image.sh   # -> ~/mistui-ib/out/*-squashfs-sysupgrade.bin
 ```
 
 ## Docs

@@ -1,6 +1,6 @@
 // Handlers for encrypted DNS (§5 item 5). Enablement state lives in UCI
 // (reboot-safe by construction, like the kill switch); only the provider
-// choice and the "a default has been applied" marker live in bbolt.
+// choice and the "a default has been applied" marker live in the store.
 package httpapi
 
 import (

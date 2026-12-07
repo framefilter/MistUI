@@ -4,7 +4,6 @@ go 1.25.0
 
 require (
 	github.com/fxamacker/cbor/v2 v2.9.2
-	go.etcd.io/bbolt v1.5.0
 	golang.org/x/sys v0.45.0
 )
 

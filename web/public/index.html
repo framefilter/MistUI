@@ -39,9 +39,8 @@
         <button id="setup-create">Create owner passkey</button>
       </div>
       <p class="dim small">Browser refusing the passkey prompt? It must fully
-      trust this router first: <a href="/ca.pem">download the device
-      certificate</a>, install it in your system or browser trust store, then
-      reload. It is only ever valid for <code>mist.lan</code>.</p>
+      trust this router first: <a class="trust-help" href="/ca.pem">see how to
+      trust this router</a>.</p>
       <pre id="setup-out" class="out dim hidden"></pre>
     </section>
 
@@ -115,8 +114,8 @@
         passkey on this device, which also gives you a new code.</p>
       </details>
       <p class="dim small">Browser refusing the passkey prompt? It must fully
-      trust this router: <a href="/ca.pem">download the device
-      certificate</a> and install it, then reload.</p>
+      trust this router: <a class="trust-help" href="/ca.pem">see how to
+      trust this router</a>.</p>
       <pre id="login-out" class="out dim hidden"></pre>
     </section>
 
@@ -409,8 +408,8 @@
               <li>On the other device, join your travel network,
               <strong id="pair-ssid">MistUI's</strong>.</li>
               <li>It must trust this router's certificate, as this device
-              does: open <a href="/ca.pem" download>mist.lan/ca.pem</a> on it
-              and install the certificate.</li>
+              does: open <a class="trust-help-plain" href="/ca.pem">mist.lan</a>
+              in its browser and follow the steps there.</li>
               <li>Scan this code with its camera and create a passkey when
               asked. It is signed in once that's done.</li>
             </ol>

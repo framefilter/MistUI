@@ -7,14 +7,14 @@ START=95
 STOP=10
 
 PROG=/usr/bin/mistd
-DB=/etc/mistui/mistui.db
+DB=/etc/mistui/state.json
 TLS_DIR=/etc/mistui/tls
 RP=mist.lan
 
 start_service() {
 	[ -d /etc/mistui ] || mkdir -p /etc/mistui
 	procd_open_instance
-	procd_set_param command "$PROG" -tls-addr :443 -tls-dir "$TLS_DIR" -rp "$RP" -db "$DB"
+	procd_set_param command "$PROG" -tls-addr :443 -trust-addr :80 -tls-dir "$TLS_DIR" -rp "$RP" -db "$DB"
 	procd_set_param respawn
 	procd_set_param stdout 1
 	procd_set_param stderr 1

@@ -2,7 +2,7 @@
 // captive, mistd itself pauses the protections a sign-in needs punched
 // through — tunnel held down, kill switch off, encrypted DNS off — and
 // restores them the moment real connectivity appears (or the window
-// expires). The paused posture is recorded in bbolt first, so a daemon
+// expires). The paused posture is recorded in the store first, so a daemon
 // restart mid-pause resumes the machine instead of stranding the router
 // unprotected.
 //

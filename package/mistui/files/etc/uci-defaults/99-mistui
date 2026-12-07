@@ -31,6 +31,21 @@ if ! uci -q get firewall.mistui_https >/dev/null; then
 	EOF
 fi
 
+# And its plain-HTTP trust page (only the "trust this router" guide and the
+# CA download — no API): where a browser lands while it does not trust the
+# device CA yet, e.g. after a factory reset.
+if ! uci -q get firewall.mistui_trust >/dev/null; then
+	uci -q batch <<-EOF
+		set firewall.mistui_trust=rule
+		set firewall.mistui_trust.name='Allow-MistUI-Trust-Page'
+		set firewall.mistui_trust.src='lan'
+		set firewall.mistui_trust.proto='tcp'
+		set firewall.mistui_trust.dest_port='80'
+		set firewall.mistui_trust.target='ACCEPT'
+		commit firewall
+	EOF
+fi
+
 # Enable and start the daemon; it serves TLS itself on :443.
 /etc/init.d/mistd enable
 /etc/init.d/mistd start

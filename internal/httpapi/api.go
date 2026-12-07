@@ -193,7 +193,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 const vpnSummaryKey = "vpn_summary"
 
 // vpnImport parses a pasted wg-quick config, applies it as UCI, and stores
-// only the sanitized summary in bbolt — key material lives in UCI alone.
+// only the sanitized summary in the store — key material lives in UCI alone.
 func (s *Server) vpnImport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Config string `json:"config"`
