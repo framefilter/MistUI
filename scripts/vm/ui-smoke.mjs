@@ -225,6 +225,60 @@ await shot('passkeys');
 await page.locator('#dash-security-notice').waitFor({ state: 'hidden', timeout: 10000 })
   .catch(() => console.log('!! recovery notice still shown after removing the lost passkey'));
 
+step('add a phone by QR code');
+const keysBefore = await page.locator('#pk-list li').count();
+await page.click('#pk-pair');
+await page.locator('#pair-panel').waitFor({ state: 'visible', timeout: 20000 });
+const link = (await page.textContent('#pair-link')).trim();
+if (!/^https:\/\/mist\.lan\/#pair=[A-Za-z0-9_-]{16,}$/.test(link)) console.log('!! odd pairing link', link);
+// What the camera sees must be the link: decode the on-screen QR.
+const qrPng = join(OUT, 'pair-qr.png');
+await page.locator('#pair-qr').screenshot({ path: qrPng });
+try {
+  const decoded = execFileSync('zbarimg', ['--raw', '-q', qrPng]).toString().trim();
+  if (decoded !== link) console.log('!! on-screen QR decodes to', decoded);
+  else console.log('on-screen QR decodes to the link');
+} catch (e) {
+  console.log('!! on-screen QR did not decode:', e.message.split('\n')[0]);
+}
+await page.locator('#pair-panel').scrollIntoViewIfNeeded();
+await shot('pairing');
+
+// The phone: a separate browser profile with its own authenticator.
+const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 2, reducedMotion: 'reduce' });
+const phone = await phoneCtx.newPage();
+const phoneCdp = await phoneCtx.newCDPSession(phone);
+await phoneCdp.send('WebAuthn.enable');
+await phoneCdp.send('WebAuthn.addVirtualAuthenticator', {
+  options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true },
+});
+await phone.goto(link);
+await phone.locator('#view-pair').waitFor({ state: 'visible', timeout: 20000 });
+if (await phone.evaluate(() => location.hash)) console.log('!! pairing token left in the address bar');
+await phone.fill('#pair-label', 'Phone');
+await phone.screenshot({ path: join(OUT, 'pair-device.png') });
+await phone.click('#pair-create');
+await phone.locator('#view-dash').waitFor({ state: 'visible', timeout: 20000 })
+  .catch(() => console.log('!! paired phone did not reach the dashboard'));
+await phone.screenshot({ path: join(OUT, 'pair-device-signed-in.png') });
+
+await page.waitForFunction(() => /Added/.test(document.getElementById('pair-timer').textContent),
+  null, { timeout: 15000 }).catch(() => console.log('!! laptop never saw the pairing finish'));
+await page.waitForFunction((n) => document.querySelectorAll('#pk-list li').length === n,
+  keysBefore + 1, { timeout: 10000 }).catch(() => {});
+console.log('passkeys:', keysBefore, '->', await page.locator('#pk-list li').count(),
+  '|', (await page.textContent('#pair-timer')).trim());
+await shot('paired');
+// The link is spent: opening it again gets a clear refusal.
+await phone.goto('about:blank');
+await phone.goto(link);
+await phone.click('#pair-create');
+await phone.locator('#pair-dev-out').waitFor({ state: 'visible', timeout: 20000 });
+console.log('reused link:', (await phone.textContent('#pair-dev-out')).trim());
+await phoneCtx.close();
+
 } catch (e) {
   await onFailure(e);
 }

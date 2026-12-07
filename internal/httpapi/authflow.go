@@ -178,29 +178,7 @@ func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.mayRegister(w, r); !ok {
 		return
 	}
-	ch, err := s.chals.issue()
-	if err != nil {
-		http.Error(w, "internal", http.StatusInternalServerError)
-		return
-	}
-	uid, err := auth.NewToken()
-	if err != nil {
-		http.Error(w, "internal", http.StatusInternalServerError)
-		return
-	}
-	resp := map[string]any{
-		"rpId":      s.rpID,
-		"challenge": ch,
-		"user":      map[string]string{"id": uid, "name": "MistUI Owner"},
-	}
-	// Adding a passkey: name the existing ones so the browser can refuse a
-	// duplicate on an authenticator that already holds one
-	// (excludeCredentials). Only a live session gets this far once
-	// provisioned, so the IDs go to no one new.
-	if ids, err := s.store.ListCredentialIDs(); err == nil && len(ids) > 0 {
-		resp["excludeCredentialIds"] = ids
-	}
-	writeJSON(w, http.StatusOK, resp)
+	s.registrationOptions(w)
 }
 
 type registerReq struct {

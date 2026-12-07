@@ -122,6 +122,19 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   register exactly **one** passkey without confirming; doing so turns it
   into an ordinary session (server-side session kinds: `passkey`,
   `recovery`, `recovered`).
+- **Adding another device (pairing).** "Add a phone or another device"
+  (after confirming) shows a one-time link as a QR code:
+  `https://mist.lan/#pair=<token>`. The token is 128 random bits, lives
+  5 minutes in memory, works once, and only one pairing is open at a
+  time; it rides in the URL fragment, which browsers never send in a
+  request line, and the page strips it from the address bar on arrival.
+  The other device must be on the travel network (for `mist.lan`) and
+  trust the device CA (`/ca.pem`), as every browser using MistUI must.
+  It creates a passkey and is signed in; the first device's panel sees
+  the pairing complete. The QR encoder is MistUI's own (`internal/qr`:
+  byte mode, level M, versions 1–10, SVG), checked in tests against an
+  independent decoder (zbar), to keep the binary's dependencies as they
+  are.
 - **Recovery notice.** The recovery code is a master key, so its use is
   reported at the owner's next unlock: when it was used and which
   passkeys were added since. Only a passkey registered *before* the code

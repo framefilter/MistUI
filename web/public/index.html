@@ -80,6 +80,22 @@
       <pre id="rekey-out" class="out dim hidden"></pre>
     </section>
 
+    <!-- Opened from a pairing link (#pair=…): add this device. -->
+    <section id="view-pair" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
+      <h2>Add this device</h2>
+      <p class="dim">Create a passkey here and this device can unlock MistUI
+      on its own. The link works once, for a few minutes.</p>
+      <label class="field">
+        <span>Name for this passkey</span>
+        <input id="pair-label" maxlength="40" autocomplete="off" />
+      </label>
+      <div class="row">
+        <button id="pair-create">Create passkey</button>
+      </div>
+      <pre id="pair-dev-out" class="out dim hidden"></pre>
+    </section>
+
     <!-- Provisioned, no session. -->
     <section id="view-login" class="card hidden">
       <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
@@ -358,13 +374,19 @@
           <div>
             <h3>Passkeys</h3>
             <ul id="pk-list" class="pk-list"></ul>
-            <label class="field">
-              <span>Name for a new passkey</span>
-              <input id="pk-label" maxlength="40" autocomplete="off" placeholder="e.g. Phone" />
-            </label>
             <div class="row">
-              <button id="pk-add" class="ghost">Add a passkey</button>
+              <button id="pk-pair">Add a phone or another device</button>
             </div>
+            <details id="pk-here">
+              <summary>Add a passkey on this device</summary>
+              <label class="field">
+                <span>Name for it</span>
+                <input id="pk-label" maxlength="40" autocomplete="off" placeholder="e.g. Security key" />
+              </label>
+              <div class="row">
+                <button id="pk-add" class="ghost">Create passkey</button>
+              </div>
+            </details>
             <pre id="pk-out" class="out dim hidden"></pre>
           </div>
           <div>
@@ -377,6 +399,27 @@
             <pre id="regen-out" class="out code hidden"></pre>
             <p id="regen-note" class="warn-text hidden">Write this down now. It
             replaces the old code, is shown only once, and works once.</p>
+          </div>
+        </div>
+        <div id="pair-panel" class="panel hidden">
+          <h3>Add a phone or another device</h3>
+          <div class="pair">
+            <div id="pair-qr" class="pair-qr" role="img" aria-label="QR code with the pairing link"></div>
+            <ol class="pair-steps">
+              <li>On the other device, join your travel network,
+              <strong id="pair-ssid">MistUI's</strong>.</li>
+              <li>It must trust this router's certificate, as this device
+              does: open <a href="/ca.pem" download>mist.lan/ca.pem</a> on it
+              and install the certificate.</li>
+              <li>Scan this code with its camera and create a passkey when
+              asked. It is signed in once that's done.</li>
+            </ol>
+          </div>
+          <p class="dim small">No camera? Open this link on it:
+            <code id="pair-link" class="pair-link"></code></p>
+          <p id="pair-timer" class="dim small" aria-live="polite"></p>
+          <div class="row">
+            <button id="pair-cancel" class="ghost">Cancel</button>
           </div>
         </div>
       </section>

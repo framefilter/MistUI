@@ -21,7 +21,7 @@ const bufToB64url = (buf) =>
 // Auth endpoints legitimately return 401 as part of their flow; every other
 // 401 means the session lapsed (idle timeout), so we bounce to the lock
 // screen instead of showing a cryptic error.
-const AUTH_PATHS = ['/api/login', '/api/register', '/api/session'];
+const AUTH_PATHS = ['/api/login', '/api/register', '/api/session', '/api/pair/begin', '/api/pair/finish'];
 
 // opts.background marks the dashboard's own status polling: the server
 // does not count it as use, so an unattended tab still locks itself.
@@ -64,7 +64,7 @@ function sessionLapsed() {
 
 // --- view plumbing ---
 
-const VIEWS = ['view-setup', 'view-recovery', 'view-rekey', 'view-login', 'view-wizard', 'view-dash'];
+const VIEWS = ['view-setup', 'view-recovery', 'view-rekey', 'view-pair', 'view-login', 'view-wizard', 'view-dash'];
 // Bumped on every view change and every new session: a result from before
 // (lock, unlock, recovery, a passkey added) describes a page or session that
 // is no longer current.
@@ -122,8 +122,21 @@ async function register(label = '') {
     begin = await api('POST', '/api/register/begin');
   }
   if (!begin.ok) throw new Error(`begin: ${begin.status}`);
-  const o = begin.data;
-  const cred = await navigator.credentials.create({
+  const cred = await createCredential(begin.data);
+  const finish = await api('POST', '/api/register/finish', {
+    clientDataJSON: b64(cred.response.clientDataJSON),
+    attestationObject: b64(cred.response.attestationObject),
+    label,
+  });
+  if (!finish.ok) throw new Error(`finish: ${finish.status}`);
+  viewEpoch++; // the first passkey, or a recovery session's, issues a new session
+  return finish.data; // { registered, credentialId, recoveryCode? }
+}
+
+// createCredential asks the browser for a new passkey, from the options a
+// register/begin (or pair/begin) answered with.
+async function createCredential(o) {
+  return navigator.credentials.create({
     publicKey: {
       rp: { id: o.rpId, name: 'MistUI' },
       user: {
@@ -141,14 +154,6 @@ async function register(label = '') {
       attestation: 'none', // trust-on-first-use: the server ignores it anyway
     },
   });
-  const finish = await api('POST', '/api/register/finish', {
-    clientDataJSON: b64(cred.response.clientDataJSON),
-    attestationObject: b64(cred.response.attestationObject),
-    label,
-  });
-  if (!finish.ok) throw new Error(`finish: ${finish.status}`);
-  viewEpoch++; // registering issues a new session cookie
-  return finish.data; // { registered, credentialId, recoveryCode? }
 }
 
 async function loginPasskey() {
@@ -1157,4 +1162,134 @@ $('roll-mac').addEventListener('click', async () => {
     : `uplink MAC → ${id.mac}`;
 });
 
-refresh();
+// --- pairing: "Add a phone or another device" ---
+//
+// This device (signed in) shows a one-time link as a QR code; the other
+// device opens it, creates a passkey, and is signed in. The token is in
+// the URL fragment, which never reaches the server's request line.
+
+let pairTimer = null;
+let pairPoll = null;
+let pairUntil = 0;
+
+function stopPairing() {
+  clearInterval(pairTimer);
+  clearInterval(pairPoll);
+  pairTimer = pairPoll = null;
+}
+
+function pairEnded(msg) {
+  stopPairing();
+  $('pair-qr').classList.add('spent');
+  $('pair-timer').textContent = msg;
+  $('pair-cancel').textContent = 'Close';
+}
+
+function watchPairing() {
+  stopPairing();
+  const epoch = viewEpoch;
+  const tick = () => {
+    const left = Math.max(0, Math.round((pairUntil - Date.now()) / 1000));
+    $('pair-timer').textContent = 'Waiting for the other device · the link expires in ' +
+      `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  };
+  tick();
+  pairTimer = setInterval(tick, 1000);
+  pairPoll = setInterval(async () => {
+    if (epoch !== viewEpoch) { // locked or signed out meanwhile
+      stopPairing();
+      $('pair-panel').classList.add('hidden');
+      return;
+    }
+    const r = await api('GET', '/api/pair/status', null, { background: true }).catch(() => null);
+    if (!r || !r.ok || epoch !== viewEpoch) return;
+    if (r.data.state === 'added') {
+      pairEnded(`Added “${r.data.label || 'the new device'}”. It is signed in and can unlock on its own.`);
+      refreshPasskeys();
+      refreshNotice();
+    } else if (r.data.state === 'none') {
+      pairEnded('The link expired. Start again if you still need it.');
+    } else {
+      pairUntil = Date.now() + r.data.expiresIn * 1000;
+    }
+  }, 3000);
+}
+
+$('pk-pair').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  try {
+    const r = await withConfirm('POST', '/api/pair/start');
+    if (!r.ok) { say('pk-out', `Could not start: ${r.data.error || r.status}`); return; }
+    $('pk-out').classList.add('hidden');
+    // The router's own SVG, drawn from its own link: no outside markup.
+    $('pair-qr').innerHTML = r.data.qrSvg;
+    $('pair-qr').classList.remove('spent');
+    $('pair-link').textContent = r.data.url;
+    $('pair-ssid').textContent = (dash.wifi && dash.wifi.apSsid) || 'MistUI\'s';
+    $('pair-cancel').textContent = 'Cancel';
+    pairUntil = Date.now() + r.data.expiresIn * 1000;
+    $('pair-panel').classList.remove('hidden');
+    $('pair-panel').scrollIntoView({ block: 'nearest' });
+    watchPairing();
+  } catch (err) {
+    say('pk-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
+  }
+});
+
+$('pair-cancel').addEventListener('click', async () => {
+  const open = pairPoll !== null;
+  stopPairing();
+  $('pair-panel').classList.add('hidden');
+  $('pair-qr').replaceChildren();
+  if (open) await api('POST', '/api/pair/cancel');
+});
+
+// The other side: this page was opened from a pairing link.
+let pairLinkToken = '';
+
+function takePairToken() {
+  const m = location.hash.match(/^#pair=([A-Za-z0-9_-]+)$/);
+  if (!m) return '';
+  // Out of the address bar and history: the link works once anyway, but
+  // it shouldn't linger where it can be copied or synced.
+  history.replaceState(null, '', location.pathname + location.search);
+  return m[1];
+}
+
+const pairGone = 'This link has expired or was already used. Start a new one on the other device.';
+
+$('pair-create').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  try {
+    const begin = await api('POST', '/api/pair/begin', { token: pairLinkToken });
+    if (begin.status === 410) { say('pair-dev-out', pairGone); return; }
+    if (!begin.ok) throw new Error(`begin: ${begin.status}`);
+    const cred = await createCredential(begin.data);
+    const finish = await api('POST', '/api/pair/finish', {
+      token: pairLinkToken,
+      clientDataJSON: b64(cred.response.clientDataJSON),
+      attestationObject: b64(cred.response.attestationObject),
+      label: $('pair-label').value.trim() || deviceLabel(),
+    });
+    if (finish.status === 410) { say('pair-dev-out', pairGone); return; }
+    if (!finish.ok) throw new Error(`finish: ${finish.status}`);
+    pairLinkToken = '';
+    viewEpoch++; // signed in now
+    await refresh();
+  } catch (err) {
+    say('pair-dev-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
+  }
+});
+
+pairLinkToken = takePairToken();
+if (pairLinkToken) {
+  $('pair-label').value = deviceLabel();
+  setStatus('Add this device', 'warn');
+  show('view-pair');
+} else {
+  refresh();
+}

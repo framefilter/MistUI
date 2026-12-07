@@ -37,6 +37,7 @@ type Server struct {
 	// verified holds each session's "confirmed it's you" window (confirm.go).
 	verified *verifiedSet
 	regMu    sync.Mutex // serializes registrations
+	pair     pairing    // the open "add a device" pairing, if any (pair.go)
 
 	// Portal-mode machinery (§5.1): the watch goroutine, its wake-up
 	// channel, an injectable prober, and the last human-readable outcome.
@@ -83,6 +84,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/recovery/regenerate", s.requireSession(s.requireStepUp(s.recoveryRegenerate)))
 	m.HandleFunc("GET /api/passkeys", s.requireSession(s.passkeyList))
 	m.HandleFunc("POST /api/passkeys/remove", s.requireSession(s.requireVerified(s.passkeyRemove)))
+	m.HandleFunc("POST /api/pair/start", s.requireSession(s.requireVerified(s.pairStart)))
+	m.HandleFunc("GET /api/pair/status", s.requireSession(s.pairStatus))
+	m.HandleFunc("POST /api/pair/cancel", s.requireSession(s.pairCancel))
+	m.HandleFunc("POST /api/pair/begin", s.pairBegin)
+	m.HandleFunc("POST /api/pair/finish", s.pairFinish)
 	m.HandleFunc("GET /api/security/notice", s.requireSession(s.noticeGet))
 	m.HandleFunc("POST /api/security/notice/ack", s.requireSession(s.noticeAck))
 	m.HandleFunc("POST /api/security/notice/reject", s.requireSession(s.noticeReject))

@@ -211,6 +211,16 @@ p  { margin: 6px 0 0; }
   border: 1px solid var(--line);
 }
 .panel #dash-networks, .panel #dash-join { margin-top: 14px; }
+
+/* Pairing: the QR beside the steps, stacked on narrow screens. */
+.pair { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 12px; }
+.pair-qr { flex: 0 0 auto; width: 200px; height: 200px; border-radius: var(--radius-sm); overflow: hidden; background: #fff; }
+.pair-qr svg { display: block; width: 100%; height: 100%; }
+.pair-qr.spent { opacity: 0.15; }
+.pair-steps { flex: 1 1 260px; margin: 0; padding-left: 20px; }
+.pair-steps li + li { margin-top: 8px; }
+.pair-link { display: block; margin-top: 6px; overflow-wrap: anywhere; user-select: all; }
+#pk-here { margin-top: 14px; }
 #dash-networks > div { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
 
 /* Something the owner should act on, ahead of the cards. */
@@ -223,7 +233,11 @@ p  { margin: 6px 0 0; }
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   background: color-mix(in srgb, var(--warn) 8%, var(--bg-elev));
 }
+/* Beats "#view-dash > .card" (a column), or the text's flex-basis
+   becomes a 320px height. */
+#view-dash > .card.notice { flex-direction: row; }
 .notice > div { flex: 1 1 320px; }
+.notice > .row { flex: 0 0 auto; margin-top: 0; }
 .notice h2 { font-size: 17px; }
 
 .pk-list { list-style: none; margin: 10px 0 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); }
