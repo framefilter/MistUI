@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -26,10 +25,9 @@ func sessionHarness(t *testing.T) (*httptest.Server, *http.Client, *store.Store,
 	}
 	t.Cleanup(func() { st.Close() })
 	srv := New(st, vpn.NewUCIConnector(), netcfg.NewWiFi(), dns.NewService(dns.NewForwarder(dns.ListenAddr)), maint.NewService(), testRP, []string{testOrigin})
-	ts := httptest.NewServer(srv.api)
-	t.Cleanup(ts.Close)
-	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar}
+	ts := newTLSTestServer(t, srv.api)
+	c := jarClient(ts)
+	jar := c.Jar
 
 	register(t, c, ts.URL, newFakeAuthenticator(t)) // establishes a session
 	u, _ := url.Parse(ts.URL)

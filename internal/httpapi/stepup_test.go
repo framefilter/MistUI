@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/base64"
 	"net/http"
-	"net/http/cookiejar"
 	"testing"
 )
 
@@ -76,8 +75,7 @@ func TestStepUpBoundToSession(t *testing.T) {
 	register(t, owner, ts.URL, f)
 	stepUp(t, owner, ts.URL, f)
 
-	jar, _ := cookiejar.New(nil)
-	other := &http.Client{Jar: jar}
+	other := jarClient(ts)
 	loginPasskey(t, other, ts.URL, f)
 	if code, _ := post(t, other, ts.URL+"/api/recovery/regenerate", nil); code != http.StatusPreconditionRequired {
 		t.Fatalf("credit leaked across sessions: %d, want 428", code)

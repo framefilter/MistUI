@@ -121,6 +121,40 @@ func TestScanParsesUbus(t *testing.T) {
 	}
 }
 
+// With several radios up, the scan must come from radio0 — the radio
+// SetAP and JoinUplink configure — however Go orders the status map.
+func TestScanUsesRadio0(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		rec := &scriptedRunner{replies: map[string]string{
+			"network.wireless status": `{"radio1":{"up":true,"interfaces":[{"ifname":"phy1-ap0"}]},` +
+				`"radio0":{"up":true,"interfaces":[{"ifname":"phy0-ap0"}]},` +
+				`"radio2":{"up":true,"interfaces":[{"ifname":"phy2-ap0"}]}}`,
+			"iwinfo scan": `{"results":[]}`,
+		}}
+		if _, err := NewWiFiWithRunner(rec).Scan(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(rec.all(), `{"device":"phy0-ap0"}`) {
+			t.Fatalf("scanned from the wrong radio:\n%s", rec.all())
+		}
+	}
+}
+
+func TestScanPrefersStationInterface(t *testing.T) {
+	rec := &scriptedRunner{replies: map[string]string{
+		"network.wireless status": `{"radio0":{"up":true,"interfaces":[` +
+			`{"ifname":"phy0-ap0","config":{"mode":"ap"}},` +
+			`{"ifname":"phy0-sta0","config":{"mode":"sta"}}]}}`,
+		"iwinfo scan": `{"results":[]}`,
+	}}
+	if _, err := NewWiFiWithRunner(rec).Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.all(), `{"device":"phy0-sta0"}`) {
+		t.Fatalf("scanned from the AP while a station exists:\n%s", rec.all())
+	}
+}
+
 func TestScanRequiresUpRadio(t *testing.T) {
 	rec := &scriptedRunner{replies: map[string]string{
 		"network.wireless status": `{"radio0":{"up":false,"interfaces":[]}}`,

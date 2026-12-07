@@ -4,13 +4,24 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0b0e14" />
   <title>MistUI</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <main id="app">
     <header class="bar">
-      <span class="logo">≈ MistUI</span>
+      <span class="logo">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor" opacity=".08"/>
+          <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M7 12c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".45"/>
+            <path d="M7 17c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".75"/>
+            <path d="M7 22c3-2.4 6-2.4 9 0s6 2.4 9 0"/>
+          </g>
+        </svg>
+        MistUI
+      </span>
       <span class="bar-right">
         <span id="status" class="pill">checking…</span>
         <button id="lock" class="ghost small hidden">Lock</button>
@@ -19,6 +30,7 @@
 
     <!-- First boot: no credential exists yet (trust-on-first-use). -->
     <section id="view-setup" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
       <h2>Set up your router</h2>
       <p class="dim">This device has no owner yet. Create a passkey to claim
       it — that passkey (plus a one-time recovery code) will be the only way
@@ -35,6 +47,7 @@
 
     <!-- Shown exactly once, right after provisioning. -->
     <section id="view-recovery" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
       <h2>Your recovery code</h2>
       <p class="dim">Write this down and keep it offline. It is shown
       <strong>only now</strong>, works <strong>once</strong>, and is the only
@@ -45,8 +58,47 @@
       </div>
     </section>
 
+    <!-- Right after a recovery-code login: the code is spent, so get a
+         passkey (and, with it, a new code) before anything else. -->
+    <section id="view-rekey" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
+      <h2>Register a new passkey</h2>
+      <p class="dim">You're in with your recovery code, and that code is now
+      used up. Register a passkey on this device so you can unlock next time.
+      A new recovery code comes with it.</p>
+      <label class="field">
+        <span>Name for this passkey</span>
+        <input id="rekey-label" maxlength="40" autocomplete="off" />
+      </label>
+      <div class="row">
+        <button id="rekey-create">Register passkey</button>
+        <button id="rekey-later" class="ghost">Not now</button>
+      </div>
+      <p class="dim small">Without one, this session is the only way in: once
+      it ends (15 minutes idle), the router can only be reset with its
+      button.</p>
+      <pre id="rekey-out" class="out dim hidden"></pre>
+    </section>
+
+    <!-- Opened from a pairing link (#pair=…): add this device. -->
+    <section id="view-pair" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></div>
+      <h2>Add this device</h2>
+      <p class="dim">Create a passkey here and this device can unlock MistUI
+      on its own. The link works once, for a few minutes.</p>
+      <label class="field">
+        <span>Name for this passkey</span>
+        <input id="pair-label" maxlength="40" autocomplete="off" />
+      </label>
+      <div class="row">
+        <button id="pair-create">Create passkey</button>
+      </div>
+      <pre id="pair-dev-out" class="out dim hidden"></pre>
+    </section>
+
     <!-- Provisioned, no session. -->
     <section id="view-login" class="card hidden">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
       <h2>Unlock</h2>
       <p class="dim">Use your passkey to manage this router.</p>
       <div class="row">
@@ -59,8 +111,8 @@
                  autocomplete="off" spellcheck="false" />
           <button id="login-recovery" class="ghost">Recover</button>
         </div>
-        <p class="dim small">The code works once. After recovering, register
-        a new passkey immediately — a fresh code is issued with it.</p>
+        <p class="dim small">The code works once. Next you'll register a
+        passkey on this device, which also gives you a new code.</p>
       </details>
       <p class="dim small">Browser refusing the passkey prompt? It must fully
       trust this router: <a href="/ca.pem">download the device
@@ -69,9 +121,14 @@
     </section>
 
     <!-- First-boot wizard: authenticated, but the device isn't set up yet. -->
-    <div id="view-wizard" class="hidden">
+    <div id="view-wizard" class="hidden" data-step="1">
       <section class="card">
-        <h2>Set up — step <span id="wiz-step">1</span> of 3</h2>
+        <ol class="steps" aria-label="Setup progress">
+          <li>Your Wi-Fi</li>
+          <li>Internet</li>
+          <li>VPN</li>
+        </ol>
+        <p class="wiz-count">Step <span id="wiz-step">1</span> of 3</p>
 
         <div id="wiz-1">
           <h3>Name your router's own Wi-Fi</h3>
@@ -82,6 +139,7 @@
           <div class="row"><input id="wiz-ap-ssid" placeholder="a name for your router's network" maxlength="32" /></div>
           <div class="row"><input id="wiz-ap-key" type="password" placeholder="new password for it (8–63 chars)" /></div>
           <div class="row"><button id="wiz-ap-save">Create my network</button></div>
+          <pre id="wiz-ap-out" class="out dim hidden"></pre>
         </div>
 
         <div id="wiz-2" class="hidden">
@@ -101,6 +159,17 @@
             </div>
           </div>
           <pre id="wiz-uplink-out" class="out dim hidden"></pre>
+          <div id="wiz-offline" class="hidden">
+            <p class="warn-text">Connected, but this network isn't reaching
+            the internet yet. Some take a minute after joining. If it stays
+            like this, the network itself may be down, or this is the wrong
+            network. You can finish setup now and change networks later from
+            the dashboard.</p>
+            <div class="row">
+              <button id="wiz-offline-recheck" class="ghost">Check again</button>
+              <button id="wiz-offline-continue">Continue setup</button>
+            </div>
+          </div>
           <div id="wiz-portal" class="hidden">
             <p class="warn-text">This network requires a sign-in.</p>
             <div class="row">
@@ -129,9 +198,36 @@
 
     <!-- Authenticated. -->
     <div id="view-dash" class="hidden">
-      <section class="card">
+      <section id="dash-security-notice" class="card wide notice hidden" aria-live="polite">
+        <div>
+          <h2 id="sn-title">Your recovery code was used</h2>
+          <p id="sn-text" class="dim"></p>
+          <p id="sn-hint" class="dim small"></p>
+          <pre id="sn-out" class="out dim hidden"></pre>
+        </div>
+        <div id="sn-actions" class="row">
+          <button id="sn-ack" class="ghost">That was me</button>
+          <button id="sn-reject" class="danger">Not me</button>
+        </div>
+      </section>
+      <section id="dash-recovery-banner" class="card wide notice hidden">
+        <div>
+          <h2>No recovery code</h2>
+          <p class="dim">The last one was used. If you lose access to your
+          passkeys now, the router can only be reset with its button. Add a
+          passkey on this device to get a new code.</p>
+        </div>
+        <button id="banner-add-passkey">Add a passkey</button>
+      </section>
+      <section class="card wide">
         <h2>Network</h2>
-        <p id="net-summary" class="dim small">—</p>
+        <dl class="facts">
+          <div><dt>Your travel network</dt><dd id="net-ap">—</dd></div>
+          <div><dt>Internet via</dt><dd id="net-uplink">—</dd></div>
+        </dl>
+        <p id="dash-offline" class="warn-text hidden">Connected, but this
+        network isn't reaching the internet. It may be down, or need a
+        different network.</p>
         <div id="dash-portal" class="hidden">
           <p class="warn-text">Sign-in required on the current network.</p>
           <div class="row">
@@ -142,16 +238,65 @@
           </div>
         </div>
         <p id="dash-portal-note" class="dim small"></p>
+        <div class="row">
+          <button id="net-change" class="ghost">Change network</button>
+          <button id="net-edit-ap" class="ghost">Edit travel network</button>
+        </div>
+        <div id="dash-change" class="panel hidden">
+          <h3>Join a different network</h3>
+          <p class="dim small">Your devices stay on your travel network; only
+          the router's own connection to the internet changes.</p>
+          <div class="row">
+            <button id="dash-scan">Scan for networks</button>
+            <button id="dash-change-cancel" class="ghost">Cancel</button>
+          </div>
+          <div id="dash-networks"></div>
+          <div id="dash-join" class="hidden">
+            <p class="dim small">Joining <strong id="dash-join-ssid"></strong></p>
+            <div class="row">
+              <input id="dash-join-key" type="password" placeholder="password (empty if open network)" aria-label="Network password" />
+              <button id="dash-join-go">Join</button>
+            </div>
+          </div>
+          <pre id="dash-uplink-out" class="out dim hidden"></pre>
+        </div>
+        <div id="dash-ap" class="panel hidden">
+          <h3>Edit travel network</h3>
+          <p class="dim small">Devices on it disconnect when you save and need
+          the new name and password to rejoin, including this one if it's on
+          Wi-Fi.</p>
+          <div class="split">
+            <label class="field">
+              <span>Network name</span>
+              <input id="dash-ap-ssid" maxlength="32" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Password (8–63 characters)</span>
+              <input id="dash-ap-key" type="password" autocomplete="new-password" />
+            </label>
+          </div>
+          <div class="row">
+            <button id="dash-ap-save">Save</button>
+            <button id="dash-ap-cancel" class="ghost">Cancel</button>
+          </div>
+          <pre id="dash-ap-out" class="out dim hidden"></pre>
+        </div>
       </section>
       <section class="card">
         <h2>VPN</h2>
         <p class="dim">WireGuard tunnel control.</p>
         <p id="vpn-summary" class="dim small hidden"></p>
-        <div class="row">
+        <div id="vpn-none" class="empty hidden">
+          <strong>No VPN available</strong>
+          <p class="dim small">No tunnel is configured, so traffic goes out
+          over the current network as it is. Import the WireGuard
+          configuration from your VPN provider below to add one.</p>
+        </div>
+        <div id="vpn-controls" class="row">
           <button id="vpn-up">Connect</button>
           <button id="vpn-down" class="ghost">Disconnect</button>
         </div>
-        <label class="row toggle">
+        <label id="killswitch-row" class="row toggle">
           <input type="checkbox" id="killswitch" />
           <span>Kill switch — without the tunnel, no traffic leaves at all</span>
         </label>
@@ -190,11 +335,13 @@
         <pre id="dns-status" class="out dim">—</pre>
       </section>
 
-      <section class="card">
+      <section class="card wide">
         <h2>Privacy</h2>
         <p class="dim">The MAC address and hostname are the identity hotel
         networks see. Rolling drops the current connection (and any portal
         sign-in), so it happens before joining a network.</p>
+        <div class="split">
+        <div>
         <label class="field">
           <span class="dim small">Appear as</span>
           <select id="mac-profile"></select>
@@ -202,6 +349,8 @@
         <p class="dim small">A device profile pairs a matching hardware
         vendor and hostname, so you blend in as that kind of phone rather
         than as an obviously-randomized address.</p>
+        </div>
+        <div>
         <label class="field">
           <span class="dim small">Change identity</span>
           <select id="mac-mode">
@@ -214,19 +363,72 @@
           <button id="roll-mac" class="ghost">Roll identity now</button>
         </div>
         <pre id="mac-out" class="out dim">—</pre>
+        </div>
+        </div>
       </section>
-      <section class="card">
+      <section class="card wide">
+        <h2>Sign-in</h2>
+        <p class="dim">Passkeys are the only way in. Keep two, say your phone
+        and a laptop or security key, so losing one isn't an emergency.</p>
+        <div class="split">
+          <div>
+            <h3>Passkeys</h3>
+            <ul id="pk-list" class="pk-list"></ul>
+            <div class="row">
+              <button id="pk-pair">Add a phone or another device</button>
+            </div>
+            <details id="pk-here">
+              <summary>Add a passkey on this device</summary>
+              <label class="field">
+                <span>Name for it</span>
+                <input id="pk-label" maxlength="40" autocomplete="off" placeholder="e.g. Security key" />
+              </label>
+              <div class="row">
+                <button id="pk-add" class="ghost">Create passkey</button>
+              </div>
+            </details>
+            <pre id="pk-out" class="out dim hidden"></pre>
+          </div>
+          <div>
+            <h3>Recovery code</h3>
+            <p id="recovery-state" class="dim small">A one-time code for when
+            every passkey is lost.</p>
+            <div class="row">
+              <button id="regen-recovery" class="ghost">Regenerate recovery code</button>
+            </div>
+            <pre id="regen-out" class="out code hidden"></pre>
+            <p id="regen-note" class="warn-text hidden">Write this down now. It
+            replaces the old code, is shown only once, and works once.</p>
+          </div>
+        </div>
+        <div id="pair-panel" class="panel hidden">
+          <h3>Add a phone or another device</h3>
+          <div class="pair">
+            <div id="pair-qr" class="pair-qr" role="img" aria-label="QR code with the pairing link"></div>
+            <ol class="pair-steps">
+              <li>On the other device, join your travel network,
+              <strong id="pair-ssid">MistUI's</strong>.</li>
+              <li>It must trust this router's certificate, as this device
+              does: open <a href="/ca.pem" download>mist.lan/ca.pem</a> on it
+              and install the certificate.</li>
+              <li>Scan this code with its camera and create a passkey when
+              asked. It is signed in once that's done.</li>
+            </ol>
+          </div>
+          <p class="dim small">No camera? Open this link on it:
+            <code id="pair-link" class="pair-link"></code></p>
+          <p id="pair-timer" class="dim small" aria-live="polite"></p>
+          <div class="row">
+            <button id="pair-cancel" class="ghost">Cancel</button>
+          </div>
+        </div>
+      </section>
+      <section class="card wide">
         <h2>Maintenance</h2>
         <p id="maint-board" class="dim small">—</p>
 
-        <h3>Recovery code</h3>
-        <p class="dim small">Mints a fresh one-time recovery code and voids
-        the old one. Requires a passkey touch.</p>
-        <div class="row">
-          <button id="regen-recovery" class="ghost">Regenerate recovery code</button>
-        </div>
-        <pre id="regen-out" class="out code hidden"></pre>
-
+        <div class="maint-grid">
+        <div>
         <h3>Firmware</h3>
         <p class="dim small">Upload a sysupgrade image for this exact device.
         It is verified before anything is written. Settings are kept.
@@ -241,6 +443,8 @@
           <button id="fw-flash" class="hidden">Flash firmware (touch required)</button>
         </div>
 
+        </div>
+        <div>
         <h3>Factory reset</h3>
         <p class="dim small">Erases everything: settings, passkeys, VPN
         config, the device certificate. The router reboots as if freshly
@@ -249,6 +453,8 @@
           <button id="factory-reset" class="danger">Factory reset…</button>
         </div>
         <pre id="reset-out" class="out dim hidden"></pre>
+        </div>
+        </div>
       </section>
     </div>
 
