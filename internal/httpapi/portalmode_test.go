@@ -66,6 +66,23 @@ func fastPortalTimers(t *testing.T) {
 	})
 }
 
+// runPortalWatch runs the watch loop for the rest of the test and waits for
+// it to stop before fastPortalTimers puts the timers back: cleanups run in
+// reverse, so this one comes first.
+func runPortalWatch(t *testing.T, h *portalHarness) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.srv.RunPortalWatch(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
 func portalPause(t *testing.T, h *portalHarness) map[string]any {
 	t.Helper()
 	res, err := h.c.Get(h.ts.URL + "/api/net/portal")
@@ -153,9 +170,7 @@ func TestPortalReEnterPreservesSavedPosture(t *testing.T) {
 func TestPortalWatchAutoRestoresWhenOnline(t *testing.T) {
 	fastPortalTimers(t)
 	h := newPortalHarness(t, "on")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go h.srv.RunPortalWatch(ctx)
+	runPortalWatch(t, h)
 
 	h.veredict.Store(netcfg.PortalStatus{Captive: true, PortalURL: "http://portal.example/login"})
 	if code, _ := post(t, h.c, h.ts.URL+"/api/net/portal-mode", map[string]bool{"active": true}); code != http.StatusOK {
@@ -178,9 +193,7 @@ func TestPortalWatchAutoRestoresWhenOnline(t *testing.T) {
 func TestPortalWatchExpiresTheWindow(t *testing.T) {
 	fastPortalTimers(t)
 	h := newPortalHarness(t, "on")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go h.srv.RunPortalWatch(ctx)
+	runPortalWatch(t, h)
 
 	h.veredict.Store(netcfg.PortalStatus{Captive: true}) // never clears
 	post(t, h.c, h.ts.URL+"/api/net/portal-mode", map[string]bool{"active": true})
@@ -201,9 +214,7 @@ func TestPortalWatchExpiresTheWindow(t *testing.T) {
 func TestPortalScoutEntersOnCaptiveJoin(t *testing.T) {
 	fastPortalTimers(t)
 	h := newPortalHarness(t, "on")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go h.srv.RunPortalWatch(ctx)
+	runPortalWatch(t, h)
 
 	h.veredict.Store(netcfg.PortalStatus{Captive: true, PortalURL: "http://hotel.example/auth"})
 	h.srv.kickPortalWatch() // what wifiJoinUplink does
