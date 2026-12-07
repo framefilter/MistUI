@@ -11,10 +11,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -101,7 +103,7 @@ func createCA(certPath, keyPath, host string) (*x509.Certificate, *ecdsa.Private
 	now := time.Now()
 	tmpl := x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "MistUI Device CA (" + host + ")"},
+		Subject:               pkix.Name{CommonName: caName(host, &key.PublicKey)},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(caValidity),
 		IsCA:                  true,
@@ -129,6 +131,23 @@ func createCA(certPath, keyPath, host string) (*x509.Certificate, *ecdsa.Private
 	}
 	cert, err := x509.ParseCertificate(der)
 	return cert, key, err
+}
+
+// caName gives every CA its own name. Browsers find a certificate's issuer
+// by name: if a browser still trusts an earlier CA of this name (a router
+// that was factory-reset or reflashed mints a new one), it checks the new
+// leaf against the old key and fails with "invalid signature", an error
+// Firefox offers no way past. The code is derived from the CA's own public
+// key, so it also lets the owner tell which entry in a certificate list is
+// the current one.
+func caName(host string, pub *ecdsa.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		// Cannot happen for a P-256 key; keep a usable name regardless.
+		return "MistUI Device CA (" + host + ")"
+	}
+	sum := sha256.Sum256(der)
+	return fmt.Sprintf("MistUI Device CA (%s) %X-%X", host, sum[0:2], sum[2:4])
 }
 
 func leafUsable(certPath, keyPath, host string) bool {
