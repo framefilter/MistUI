@@ -7,7 +7,7 @@ START=95
 STOP=10
 
 PROG=/usr/bin/mistd
-DB=/etc/mistui/mistui.db
+DB=/etc/mistui/state.json
 TLS_DIR=/etc/mistui/tls
 RP=mist.lan
 

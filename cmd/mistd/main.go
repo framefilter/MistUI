@@ -35,7 +35,7 @@ func main() {
 	addr := flag.String("addr", "", "plain-HTTP listen address (dev only, e.g. 127.0.0.1:8080)")
 	tlsAddr := flag.String("tls-addr", ":443", "TLS listen address; empty disables TLS")
 	tlsDir := flag.String("tls-dir", "/etc/mistui/tls", "directory for the self-signed keypair")
-	dbPath := flag.String("db", "/etc/mistui/mistui.db", "bbolt database path")
+	dbPath := flag.String("db", "/etc/mistui/state.json", "state file: passkeys and settings (sessions stay in memory)")
 	rpID := flag.String("rp", "mist.lan", "WebAuthn RP ID: the DNS name users reach the UI at")
 	origins := flag.String("origins", "", "comma-separated allowed origins (default https://<rp>[:port from -tls-addr])")
 	dnsListen := flag.String("dns-listen", dns.ListenAddr, "DoH forwarder stub-DNS listen address (dnsmasq forwards here)")

@@ -48,7 +48,7 @@ if [ -n "$ROUTER" ]; then
 		start-stop-daemon -S -b -x /tmp/mistd -- \
 			-addr 0.0.0.0:8080 -tls-addr :8443 \
 			-tls-dir /tmp/mistui/tls -rp mist.lan \
-			-db /tmp/mistui/mistui.db
+			-db /tmp/mistui/state.json
 	'
 	echo ">> deployed & running — browse to https://mist.lan:8443/ (or http://$ROUTER:8080/ for curl)"
 fi

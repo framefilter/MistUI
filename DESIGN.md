@@ -27,8 +27,12 @@ Implications, all forced by the hardware:
 
 - **One static binary.** Four daemons don't fit; `mistd` is a single
   CGO-free Go binary, ~7 MB raw / ~1.8 MB in a squashfs image.
-- **No SQLite.** `modernc.org/sqlite` has no MIPS port. The store is
-  `go.etcd.io/bbolt` (pure Go).
+- **No database.** `modernc.org/sqlite` has no MIPS port, and bbolt cannot
+  open its file on the jffs2 overlay (it needs a shared writable mmap,
+  which jffs2 refuses). The state is a few KB: passkeys and settings live
+  in memory and are written to one JSON file (temp file + fsync + rename)
+  only when they change; sessions are memory-only, so the per-request
+  idle-timeout bump never touches flash and a reboot signs everyone out.
 - **No heavyweight WebAuthn.** A full WebAuthn library is ~11 MB. MistUI
   verifies login assertions with stdlib crypto and treats registration as
   trust-on-first-use (no attestation). See §4.
@@ -43,7 +47,7 @@ Browser (SPA)
    │  HTTPS (leaf signed by the on-device CA, name-constrained to mist.lan)
    ▼
 mistd (:443, native TLS — no proxy in front)
-   ├─ bbolt   (/etc/mistui/mistui.db)
+   ├─ state   (/etc/mistui/state.json; sessions in memory)
    ├─ uci / ifup / wg (WireGuard via netifd proto wireguard)
    └─ ip link         (MAC roll)
 ```
@@ -156,7 +160,8 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   first. Registering a passkey while no code exists mints the next one, so
   recovering never leaves the owner without a way back in. An existing
   code is never replaced that way: replacing one needs step-up.
-- Sessions: random 128-bit tokens in bbolt, `HttpOnly; Secure;
+- Sessions: random 128-bit tokens held in mistd's memory (a reboot or
+  daemon restart ends them all), `HttpOnly; Secure;
   SameSite=Strict` cookies. **Short-lived by design**: a 15-minute idle
   timeout (slid forward on each authenticated request) plus a 12-hour
   absolute cap, and a logout endpoint that revokes server-side. Because
@@ -330,7 +335,7 @@ while one is authorized.
 - **M2.7 — portal-mode automation. ✅** The deferred half of §5.1: mistd
   itself scouts every uplink join, pauses exactly the protections that
   are on (tunnel held down, kill switch, encrypted DNS — the posture is
-  recorded in bbolt *first*, so a daemon restart mid-pause resumes the
+  recorded in the state file *first*, so a daemon restart mid-pause resumes the
   machine rather than stranding the router unprotected), and restores
   them — plus the VPN, when one is configured — the moment the probe sees
   real connectivity. The window is hard-bounded (10 min, then forced
@@ -368,7 +373,7 @@ while one is authorized.
     and `factory`. Open the case → a serial console behind the fixed
     stop string `gl` with `md`/`mm`/`erase`/`spi`/`loadb`+`go`; flash
     is memory-mapped, so the overlay (WireGuard private key, on-device
-    CA key, bbolt store — all plaintext) can be read out. This is the
+    CA key, mistd state file — all plaintext) can be read out. This is the
     real cost of keeping the vendor's recovery as-is (§4.1).
   - *Serial console detail* (GL's prebuilt binary). Banner prints the
     stop string itself; no password option. Read: `md`/`spi read`/
@@ -500,6 +505,13 @@ while one is authorized.
       OpenWRT's kernel config, and `console=ttyS0` comes from the
       prebuilt DTB anyway.
     - Owner access for debugging: a separate dev image, not a UI toggle.
+- **Encryption at rest (to do).** Everything on the overlay is plaintext
+  today: the mistd state file, the WireGuard private key and saved uplink
+  credentials in UCI, the device CA key. Anyone with the flash (serial,
+  failsafe, desoldering — see above) reads them. Needs a scheme: what is
+  encrypted, where the key lives (no TPM on MT7628), and what still has to
+  work unattended at boot (the VPN). Ties into the PRF-unlock idea above
+  and the encrypted settings backup (§5, item 8).
 
 ## 7. Relationship to BubbleUI
 

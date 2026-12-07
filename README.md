@@ -24,7 +24,7 @@ tier:
 | Concern | BubbleUI | MistUI |
 |---|---|---|
 | Process model | four Go daemons | one binary (`mistd`) |
-| Store | SQLite (modernc) | bbolt (pure-Go, MIPS-friendly) |
+| Store | SQLite (modernc) | one JSON state file + in-memory sessions (jffs2-safe) |
 | Login | full WebAuthn library | minimal WebAuthn (trust-on-first-use, assertion verify only) |
 | Footprint (mipsle) | doesn't compile | ~7 MB raw, ~1.8 MB in a squashfs image |
 
@@ -45,7 +45,7 @@ ready-to-flash images (M3).
 
 ```
 cmd/mistd/            the daemon — main entrypoint
-internal/store/       bbolt-backed credential/session store
+internal/store/       credential/config state file + in-memory sessions
 internal/auth/        minimal WebAuthn (COSE parse + assertion verify)
 internal/vpn/         WireGuard: wg-quick conf import, applied as UCI (netifd)
 internal/dns/         encrypted DNS: embedded DoH forwarder + dnsmasq/firewall wiring
@@ -64,7 +64,7 @@ scripts/check-bootloader.py  read-only check of a router's U-Boot + its env
 
 ```sh
 go test ./...
-go run ./cmd/mistd -addr 127.0.0.1:8080 -db /tmp/mistui.db
+go run ./cmd/mistd -addr 127.0.0.1:8080 -db /tmp/mistui-state.json
 # browse http://127.0.0.1:8080
 ```
 

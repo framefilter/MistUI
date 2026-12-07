@@ -181,7 +181,9 @@ deploy() {
 	"${SSH[@]}" '/etc/init.d/uhttpd stop 2>/dev/null; /etc/init.d/uhttpd disable 2>/dev/null
 		/etc/init.d/mistd stop 2>/dev/null; killall mistd 2>/dev/null; sleep 1
 		cat >/usr/bin/mistd && chmod +x /usr/bin/mistd' <"$VM_DIR/bin/mistd"
-	(cd "$ROOT/package/mistui/files" && tar cf - .) |
+	# --owner/--group: root on the device. Without them root's tar keeps this
+	# machine's uid, and /etc, /lib and the init script end up user-owned.
+	(cd "$ROOT/package/mistui/files" && tar --owner=0 --group=0 --numeric-owner -cf - .) |
 		"${SSH[@]}" 'tar xf - -C / && sh /etc/uci-defaults/99-mistui && rm -f /etc/uci-defaults/99-mistui'
 	# dnsmasq restarts after the config change; give it time to come back.
 	"${SSH[@]}" 'for i in $(seq 20); do pgrep mistd >/dev/null && pgrep dnsmasq >/dev/null && exit 0; sleep 1; done; exit 1' ||
