@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/framefilter/mistui/internal/certgen"
 	"github.com/framefilter/mistui/internal/dns"
@@ -60,7 +61,8 @@ func main() {
 	}
 	// The DoH forwarder always runs (loopback only); "encrypted DNS on/off"
 	// is whether dnsmasq and the firewall point at it. A bind failure is
-	// not fatal — the daemon must stay reachable to show the problem.
+	// not fatal — the daemon must stay reachable to show the problem — and
+	// is retried until it succeeds (see Forwarder.Run).
 	fwd := dns.NewForwarder(*dnsListen)
 	dnsSvc := dns.NewService(fwd)
 	srv := httpapi.New(st, vpn.NewUCIConnector(), netcfg.NewWiFi(), dnsSvc, maint.NewService(), *rpID, allowedOrigins(*origins, *rpID, *tlsAddr, *addr))
@@ -74,12 +76,14 @@ func main() {
 	// restores protections around captive-portal sign-ins.
 	go srv.RunPortalWatch(schedCtx)
 
-	if err := fwd.Listen(); err != nil {
-		slog.Error("doh forwarder bind failed — encrypted DNS will not resolve", "addr", *dnsListen, "err", err)
-	} else {
+	go fwd.Run(schedCtx, time.Second, func(attempt int, err error) {
+		if attempt == 1 || attempt%60 == 0 {
+			slog.Error("doh forwarder bind failed — retrying; encrypted DNS will not resolve until it binds",
+				"addr", *dnsListen, "attempt", attempt, "err", err)
+		}
+	}, func() {
 		slog.Info("doh forwarder listening", "addr", fwd.Addr(), "provider", fwd.ProviderKey())
-		go fwd.Serve(schedCtx)
-	}
+	})
 
 	errs := make(chan error, 3)
 	n := 0

@@ -43,8 +43,9 @@ type Forwarder struct {
 
 	provider atomic.Pointer[Provider]
 
-	pc net.PacketConn
-	ln net.Listener
+	pc    net.PacketConn
+	ln    net.Listener
+	bound atomic.Pointer[string] // set by Listen; read from any goroutine
 
 	queries  atomic.Uint64
 	failures atomic.Uint64
@@ -141,15 +142,44 @@ func (f *Forwarder) Listen() error {
 		return err
 	}
 	f.pc, f.ln = pc, ln
+	a := pc.LocalAddr().String()
+	f.bound.Store(&a)
 	return nil
 }
 
 // Addr is the bound UDP address (or the configured one before Listen).
 func (f *Forwarder) Addr() string {
-	if f.pc != nil {
-		return f.pc.LocalAddr().String()
+	if a := f.bound.Load(); a != nil {
+		return *a
 	}
 	return f.addr
+}
+
+// Run binds and serves until ctx is done, retrying a failed bind every
+// `every`. On a router's first boot mistd is started from uci-defaults,
+// before the network has brought up loopback, so 127.0.0.1 cannot be bound
+// yet; giving up there left dnsmasq pointed at a forwarder that never came,
+// and the whole LAN without DNS until the next restart. onErr sees each
+// failed attempt (numbered from 1), onUp the moment it is listening.
+func (f *Forwarder) Run(ctx context.Context, every time.Duration, onErr func(attempt int, err error), onUp func()) {
+	for attempt := 1; ; attempt++ {
+		err := f.Listen()
+		if err == nil {
+			break
+		}
+		if onErr != nil {
+			onErr(attempt, err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+	if onUp != nil {
+		onUp()
+	}
+	f.Serve(ctx)
 }
 
 // Serve answers stub queries until ctx is done. Callers run it in a
