@@ -10,6 +10,13 @@ The north star: a non-technical traveler can flash stock OpenWRT, install
 one package, and get a clean UI for "connect my VPN, keep me private," with
 nothing to configure by hand.
 
+Being private and reasonably secure should be the easy default, which
+means making **opinionated decisions** on the user's behalf — and that
+reach extends below the OS to the **boot process**. A vendor bootloader
+that grants unauthenticated access is as much a hole in the product as a
+vendor cloud agent is; "we only ship the firmware" is not a boundary we
+hide behind (see §6 "To explore").
+
 ## 2. Hardware target
 
 Reference device: **GL.iNet GL-MT300N-V2 ("Mango")** — MediaTek MT7628,
@@ -71,9 +78,22 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   *from within MistUI*, dropbear runs **key-based only** (`PasswordAuth no`,
   root login gated, user-managed keys) — never a password login surface.
   Enabling it is itself gated behind a MistUI login.
-- **Physical recovery is preserved.** OpenWrt failsafe (hold-reset) and
-  U-Boot reflash are physical-access-only and intentionally kept for
-  un-bricking. The policy governs *network* access.
+- **Physical recovery is wipe-first.** *Decided.* The bootloader's
+  hold-reset recovery stays — non-technical owners must be able to
+  un-brick without tools — but it erases the config/keys before it
+  accepts any image. The principle: a physical action can *reset* the
+  router, never *read* it or quietly change it. Someone with the device
+  can reflash it but leaves with no secrets, and the reset is itself the
+  evidence (the owner's passkey stops working, the wizard reappears).
+  No signing key: an owner-held key gets lost (→ SPI-clip recovery), and
+  a project-held key recreates the vendor's assured access. Known
+  weakness: wipe + flash a lookalike that the owner then re-provisions —
+  so the owner rule is "if it ever comes back reset, reflash it yourself
+  from a known-good image before restoring". The encrypted settings
+  backup (§5 item 8) keeps this from being miserable. Today the path is
+  still the vendor U-Boot's (unauthenticated, browser-reachable,
+  memory-unsafe — §6 "To explore"); wipe-first needs the replacement
+  bootloader.
 
 ### 4.2 Mechanism (minimal WebAuthn)
 
@@ -154,6 +174,18 @@ missing is something the user simply *cannot* configure (no LuCI fallback).
    (upload a sysupgrade image, validated with `sysupgrade --test` before
    the flash is offered; settings kept, `/etc/mistui` preserved via the
    package's keep.d entry). Both gated behind step-up re-auth (§4.2).
+8. **Encrypted settings backup** *(planned — required by wipe-first
+   recovery, §4.1).* Export/restore of the user's settings from the UI, so
+   a wipe costs a restore rather than a rebuild. Requirements: encrypted
+   and authenticated (a tampered or forged backup is rejected, not
+   applied — a backup is a config-injection path); no passphrase (§4.1
+   forbids passwords). Proposed, not decided: the browser derives the key
+   from the WebAuthn PRF extension of a registered passkey (RP ID
+   `mist.lan` survives a wipe, so the same passkey re-derives it), so the
+   key never lives on the router; AEAD over UCI config + the mistd store;
+   the device CA is regenerated rather than restored. Open: a fallback
+   when the passkey is lost (e.g. also wrapping under the 128-bit
+   recovery code); uneven PRF support across browsers/authenticators.
 
 Interface names (radio/AP/`lan`/`wan`) are read from `board.json`/UCI, never
 hardcoded — they vary per device (the Mango is swconfig: `eth0.1`/`eth0.2`,
@@ -248,10 +280,163 @@ while one is authorized.
   for the OpenWRT firmware selector / ASU (its package list is also
   composition-time, so the sole-surface guarantee can hold there).
 
+### To explore
+
+- **Bootloader access assurance (vendor U-Boot).** Prompted by GL.iNet's
+  Dec 2026 admission that it opened root reverse shells on customer
+  routers during its GoodCloud breach response. The question: does the
+  *bootloader* give anyone assured access that survives flashing vanilla
+  OpenWRT? Findings from reading GL.iNet's published source
+  (`gl-inet/uboot-source-for_mtk` — MediaTek SDK U-Boot 1.1.3 + a
+  pepe2k-style web failsafe) and its prebuilt `uboot-mt300n-v2.bin`:
+  - *Remote:* none found. No network activity unless reset is held 5 s;
+    the kernel is booted unmodified; OpenWRT's mt76x8 kernel ignores
+    bootloader bootargs (`CONFIG_MIPS_CMDLINE_FROM_DTB=y`). Unverified
+    residue: the `u-boot-env` partition (`bootcmd` lives there and
+    survives an OpenWRT flash) and whether the bootloader on a given
+    unit matches the published binary (sha256
+    `d80c9fd3…a973a6`, first 122856 bytes of `mtd0`).
+  - *Physical:* assured, to anyone. Hold reset → an unauthenticated,
+    unsigned upload page that rewrites firmware, the bootloader itself
+    and `factory`. Open the case → a serial console behind the fixed
+    stop string `gl` with `md`/`mm`/`erase`/`spi`/`loadb`+`go`; flash
+    is memory-mapped, so the overlay (WireGuard private key, on-device
+    CA key, bbolt store — all plaintext) can be read out. This is the
+    real cost of keeping the vendor's recovery as-is (§4.1).
+  - *Serial console detail* (GL's prebuilt binary). Banner prints the
+    stop string itself; no password option. Read: `md`/`spi read`/
+    `cp2ram` over the whole 16 MB flash (slow over serial — hours for a
+    full hex dump, minutes for the overlay). Write: `erase`/`cp`/
+    `spi write`, `setenv`+`saveenv` (persistent `bootcmd`). Execute:
+    `loadb`+`go`, and `tftpboot`+`bootm` — boot an attacker kernel from
+    RAM that copies the overlay out over Ethernet, then power-cycle:
+    **no flash change, so no hash or seal notices**. GL's `run lu/lf/lc`
+    TFTP-pulls and writes the bootloader / firmware / `factory` (MAC).
+    `httpd` starts the recovery page without the button. This is an
+    ordinary unlocked vendor console, not a GoodCloud-style backdoor —
+    but for a travel router the evil-maid case is the realistic one.
+  - *What recovery mode does on the network* (`NetLoopHttpd`,
+    `net/net.c:1860`, uIP stack): static `ipaddr` (default
+    192.168.1.1), hard-coded /24, no gateway, no DHCP/DNS. Listens on
+    TCP 80 only (`UIP_UDP 0`, `UIP_ACTIVE_OPEN 0`); answers ARP and
+    ping; never initiates. Serves five static pages and accepts
+    multipart POSTs named `firmware` / `uboot` / `art`. **No timeout** —
+    it runs until an upload completes (flash, reset) or Ctrl+C on
+    serial; a failed upload loops back to listening. Problems:
+    1. *Cross-site flashing.* No Origin/Referer check, and a multipart
+       POST is a CORS "simple request" (no preflight), so any page open
+       in the recovering person's browser (laptop on Wi-Fi + cable to
+       the router) can upload its own firmware. Recent Chrome gates
+       public→local requests behind a permission; not every browser
+       does. "Physical only" is really "physical, or the browser of
+       whoever is doing the recovery".
+    2. *Unbounded RAM write.* The firmware size check is commented out
+       (`httpd/httpd.c:215-222`); body bytes are `memcpy`'d to
+       0x81000000 with no upper limit (`httpd/httpd.c:568`), so a large
+       Content-Length overruns into relocated U-Boot near the top of
+       RAM → code execution in the bootloader. No new power today (the
+       page already flashes anything), but it means signatures cannot
+       be bolted onto this code: the parser is its own bypass. The flash
+       write itself *is* bounded (`raspi_erase_write`).
+    3. *WAN port reach unknown.* GL documents LAN-port recovery; the
+       repo's checked-in config isn't the Mango's, so whether the CPU
+       also answers on WAN is unresolved. Test: recovery mode, laptop on
+       WAN, ping 192.168.1.1. If yes, a router in recovery on a hotel
+       jack is exposed to that network.
+  - *To explore — replace, don't patch:* a mainline-U-Boot board port
+    for the Mango (MT7628 is supported upstream; no Mango board yet)
+    built with no console, compiled-in env only
+    (`CONFIG_ENV_IS_NOWHERE`), and **wipe-first** button recovery
+    (§4.1, decided) — must fit the 192 KB `u-boot` partition. The
+    recovery page needs a per-page one-time token plus an Origin check
+    (closes cross-site flashing) and bounded buffers. Also:
+    permanent SPI-NOR write-protect of the bootloader region
+    (irreversible, chip-dependent); a mistd tripwire hashing `mtd0`/
+    `mtd1` at boot; encrypting secrets at rest. Hard limit: MT7628 has
+    no hardware root of trust, so an SPI clip always wins — the goal is
+    raising the bar from "hold a button" to "open the case with tools"
+    and making it evident.
+  - *The button leaks secrets today, case closed.* Vendor recovery
+    erases only as many bytes as the upload is long, from 0x50000
+    (`do_http_upgrade` → `raspi_erase_write`), and the overlay sits
+    after the installed image. Upload something small — OpenWRT's stock
+    `initramfs-kernel.bin` for this board — and the old overlay
+    survives; the uploaded Linux boots and reads it off flash. Minutes,
+    no tools. This is why the bootloader replacement is the priority:
+    locking serial alone buys little while this path exists.
+  - First step: a read-only check script (dump-hash `mtd0`, print
+    `mtd1`) run against the dev Mango.
+
+- **Physical access to the OS (affects MistUI today).** *Decided
+  sequencing:* serial lockdown — both the U-Boot console and OpenWRT's —
+  is targeted **after the bootloader is replaced**; the vendor
+  `bootstopkey` stopgap (a random 32-char stop string in `u-boot-env`,
+  read by `abortboot` before the `gl` fallback) is not being pursued.
+  Mechanisms are candidates, not decisions (see *Serial lockdown
+  candidates* below). Two paths need no bootloader work at all:
+  - *Serial root shell.* OpenWRT's `/usr/libexec/login.sh` drops the
+    serial console straight to a root shell unless
+    `system.@system[0].ttylogin='1'` — and `ttylogin` relies on a root
+    password, which §4.1 forbids. So today: open case + USB-UART →
+    root, no credential.
+  - *OpenWRT failsafe.* Reset button (or `f` on serial) during boot →
+    password-free root shell with the overlay mountable — and
+    dropbear's failsafe hook (`dropbear.failsafe`) also starts
+    password-free SSH on the LAN, so it is a network root login too. It
+    is also the owner's un-brick path (§4.1), so removing it is not
+    free.
+  - *What root (from either path, or the U-Boot console) realistically
+    yields:*
+    - Secrets: WireGuard private key (use the VPN as the user — past
+      traffic stays safe, WireGuard has forward secrecy); the on-device
+      CA key (name-constrained to `mist.lan`, but that is exactly the
+      admin origin — an on-path attacker can serve a trusted
+      `https://mist.lan` and relay a real WebAuthn login, getting a
+      session); the AP passphrase; saved uplink credentials. Passkey
+      public keys and the hashed recovery code are not useful.
+    - Persistence: a binary plus an `/etc/init.d` script and `rc.d`
+      link (procd), `rc.local`, crontab, hotplug or `uci-defaults`
+      hooks. Listing it in `/lib/upgrade/keep.d` (MistUI's own
+      mechanism) makes it survive keep-settings firmware updates.
+      Factory reset wipes the overlay; a modified squashfs needs a
+      reflash; `bootcmd` / bootloader changes survive both.
+    - What an implant does: it is the router, so it sees all LAN traffic
+      before the tunnel, can turn off the kill switch or DNS protection
+      while the UI still shows "protected", and can open its own
+      reverse shell — the GoodCloud scenario, with someone else holding
+      it.
+  - *Options (no decision yet):* serial login disabled in the image
+    (inittab) vs. gated some other way; failsafe kept vs. dropped vs.
+    replaced by an owner-proof path; encrypting secrets at rest (no
+    TPM on MT7628 — a key that lets the VPN come up unattended at boot
+    must live on the device, so real protection means the VPN waits for
+    the owner, e.g. a WebAuthn PRF unlock); a mistd self-check of
+    overlay contents (a rooted router can lie to it, so it only catches
+    clumsy tampering); tamper-evident seals.
+  - *Serial lockdown candidates (after the bootloader replacement):*
+    - U-Boot: build without a command interpreter (`CONFIG_CMDLINE=n`,
+      booting via bootstd — confirm on MIPS/MT7628 in the port),
+      compiled-in env, optionally `CONFIG_SILENT_CONSOLE`. As far as we
+      know the MT7628 has no boot-ROM UART download mode, so a USB-UART
+      alone would then yield nothing.
+    - OpenWRT, all via Image Builder `FILES=` overrides: an
+      `/etc/inittab` without the `::askconsole:` line (no shell on
+      serial); failsafe either off (`pi_preinit_no_failsafe="y"` in
+      `/lib/preinit/00_preinit.conf`) or wipe-only (replace
+      `99_10_failsafe_login` and `99_10_failsafe_dropbear` with a hook
+      that runs `firstboot -y` and reboots). These override files owned
+      by base-files/dropbear, so the image build must assert the
+      overridden files are the expected ones on each OpenWRT bump.
+    - Kernel console output stays: output only, SysRq is off in
+      OpenWRT's kernel config, and `console=ttyS0` comes from the
+      prebuilt DTB anyway.
+    - Owner access for debugging: a separate dev image, not a UI toggle.
+
 ## 7. Relationship to BubbleUI
 
 Shared: visual language, UX patterns, the "above-UCI, vanilla-OpenWRT"
-philosophy, and the **access *policy*** (§4.1: WebAuthn gates everything, no
+philosophy, the **opinionated-defaults stance down to the boot process**
+(§1), and the **access *policy*** (§4.1: WebAuthn gates everything, no
 passwords, key-only SSH as a user option) — inherited from BubbleUI §5.1/§6.7.
 
 Not shared: (1) the backend — MistUI re-decides every backend choice for the
