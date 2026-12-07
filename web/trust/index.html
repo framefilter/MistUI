@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0b0e14" />
+  <title>Trust this router · MistUI</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <main id="app" data-rp="{{.RP}}" data-help="{{.Help}}">
+    <header class="bar">
+      <span class="logo">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor" opacity=".08"/>
+          <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M7 12c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".45"/>
+            <path d="M7 17c3-2.4 6-2.4 9 0s6 2.4 9 0" opacity=".75"/>
+            <path d="M7 22c3-2.4 6-2.4 9 0s6 2.4 9 0"/>
+          </g>
+        </svg>
+        MistUI
+      </span>
+      <span class="bar-right"><span id="status" class="pill">checking…</span></span>
+    </header>
+
+    <section class="card">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+      <h2>Trust this router</h2>
+      <p class="dim">Before this browser can manage the router, it needs to
+      trust the router's own certificate. You do this once per device — and
+      again after the router is factory reset or freshly installed, because
+      that gives it a new certificate.</p>
+
+      <p>This router's certificate is called<br />
+      <strong>MistUI Device CA ({{.RP}}) <code>{{.Code}}</code></strong></p>
+
+      <div class="row">
+        <a class="button" href="/mistui-ca.crt" download="{{.File}}">Download certificate</a>
+        <button id="check" class="ghost">I've installed it — check again</button>
+      </div>
+      <p id="check-out" class="dim small hidden"></p>
+
+      <p class="dim small">The certificate can only ever vouch for
+      <code>{{.RP}}</code>, so trusting it gives the router no power over any
+      other website. Seeing other “MistUI Device CA” entries in your
+      certificate list? Those are from before a reset — delete every one
+      whose code isn't <code>{{.Code}}</code>.</p>
+    </section>
+
+    <section class="card">
+      <h2>How to install it</h2>
+      <div id="steps">
+        <details data-os="ios">
+          <summary>iPhone / iPad</summary>
+          <ol>
+            <li>Tap <em>Download certificate</em> above (use Safari), then <em>Allow</em>.</li>
+            <li>Open <em>Settings</em> → <em>Profile Downloaded</em> → <em>Install</em>.</li>
+            <li>Then <em>Settings</em> → <em>General</em> → <em>About</em> →
+              <em>Certificate Trust Settings</em>, and switch on
+              <em>MistUI Device CA</em>. This step is easy to miss.</li>
+            <li>Old MistUI profiles: <em>Settings</em> → <em>General</em> →
+              <em>VPN &amp; Device Management</em>, remove them.</li>
+          </ol>
+        </details>
+        <details data-os="android">
+          <summary>Android</summary>
+          <ol>
+            <li>Tap <em>Download certificate</em> above.</li>
+            <li>Open <em>Settings</em> → <em>Security</em> →
+              <em>Encryption &amp; credentials</em> (wording varies) →
+              <em>Install a certificate</em> → <em>CA certificate</em>, and
+              pick the file you downloaded.</li>
+            <li>Old MistUI certificates: same place → <em>User credentials</em>.</li>
+          </ol>
+        </details>
+        <details data-os="mac">
+          <summary>Mac (Safari, Chrome, Edge)</summary>
+          <ol>
+            <li>Download the certificate and open it: it goes into <em>Keychain Access</em>.</li>
+            <li>In Keychain Access, double-click <em>MistUI Device CA</em>,
+              open <em>Trust</em>, and set <em>When using this certificate</em>
+              to <em>Always Trust</em>.</li>
+            <li>Delete any older MistUI Device CA entries there.</li>
+          </ol>
+          <p class="dim small">Firefox keeps its own list: see Firefox below.</p>
+        </details>
+        <details data-os="windows">
+          <summary>Windows (Chrome, Edge)</summary>
+          <ol>
+            <li>Download the certificate and open it → <em>Install Certificate</em>.</li>
+            <li>Choose <em>Current User</em>, then <em>Place all certificates in
+              the following store</em> → <em>Trusted Root Certification
+              Authorities</em> → <em>Finish</em>, and confirm.</li>
+            <li>Old entries: run <code>certmgr.msc</code> → Trusted Root
+              Certification Authorities → Certificates.</li>
+          </ol>
+          <p class="dim small">Firefox keeps its own list: see Firefox below.</p>
+        </details>
+        <details data-os="linux">
+          <summary>Linux (Chrome, Chromium)</summary>
+          <ol>
+            <li>Download the certificate.</li>
+            <li>Open <code>chrome://certificate-manager</code> (older versions:
+              <em>Settings</em> → <em>Privacy and security</em> →
+              <em>Security</em> → <em>Manage certificates</em>) →
+              <em>Authorities</em> → <em>Import</em>, pick the file, and tick
+              <em>Trust this certificate for identifying websites</em>.</li>
+            <li>Delete older MistUI Device CA entries in the same list.</li>
+          </ol>
+        </details>
+        <details data-os="firefox">
+          <summary>Firefox (any computer)</summary>
+          <ol>
+            <li>Download the certificate.</li>
+            <li>Open <em>Settings</em> → <em>Privacy &amp; Security</em> →
+              <em>Certificates</em> → <em>View Certificates</em> →
+              <em>Authorities</em> → <em>Import</em>, pick the file, and tick
+              <em>Trust this CA to identify websites</em>.</li>
+            <li>Delete older MistUI Device CA entries in the same list.</li>
+            <li>If you ever clicked <em>Accept the Risk and Continue</em> for
+              <code>{{.RP}}</code>, remove that too: same window →
+              <em>Servers</em> tab → the <code>{{.RP}}</code> entry → <em>Delete</em>.
+              Otherwise Firefox opens the page but still refuses passkeys.</li>
+          </ol>
+        </details>
+      </div>
+    </section>
+  </main>
+  <script src="/trust.js"></script>
+</body>
+</html>

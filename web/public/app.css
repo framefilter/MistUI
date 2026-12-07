@@ -275,7 +275,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 5px; border
 
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
 
-button {
+button, a.button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -292,7 +292,8 @@ button {
   white-space: nowrap;
   transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s, opacity 0.15s;
 }
-button:hover { opacity: 0.9; }
+button:hover, a.button:hover { opacity: 0.9; }
+a.button { text-decoration: none; }
 button:active { transform: translateY(1px); }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: none;
@@ -404,6 +405,9 @@ select {
 .toggle input:checked::before { transform: translateX(18px); }
 
 details { margin-top: 16px; }
+/* Install steps on the trust page (web/trust). */
+#steps ol { margin: 10px 0 0; padding-left: 22px; line-height: 1.55; }
+#steps li { margin: 6px 0; }
 summary {
   display: inline-flex;
   align-items: center;

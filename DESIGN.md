@@ -190,9 +190,24 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   work. Instead the device mints its own CA at first boot
   (`internal/certgen`), **name-constrained to `mist.lan`** so trusting it
   grants no authority over any other site, and serves it at `/ca.pem`.
-  The user installs that CA once per client device (the wizard's
-  "trust this device" step); the TLS leaf is signed by it and auto-renewed.
-  All of it dies with a factory reset.
+  The user installs that CA once per client device; the TLS leaf is signed
+  by it and auto-renewed. A keep-settings firmware update keeps it (keep.d);
+  a factory reset or `sysupgrade -n` mints a new one, so every browser has
+  to trust the router again. Mitigations for that re-trust:
+  - Each CA's name carries a code from its own key ("MistUI Device CA
+    (mist.lan) DC7F-99FD"). Browsers find issuers by name, so a shared name
+    made a browser that trusted the old CA fail with "invalid signature" —
+    no click-through in Firefox. A unique name makes the new CA a plain
+    stranger, and the code tells the owner which list entry is current.
+  - A plain-HTTP **trust page** on :80 (only the guide and the CA download:
+    no API, no session, nothing secret — spoofable on the LAN exactly as
+    the CA download always was). It checks whether the browser already
+    trusts `https://mist.lan` and goes there if so; otherwise per-platform
+    install steps. Browsers that try HTTPS first fall back to it on the
+    certificate error; the router's IP redirects to it.
+  - **Never send HSTS.** A browser remembering HSTS for `mist.lan` refuses
+    both the click-through and the HTTP trust page after a reset, leaving
+    the owner no way in from that browser. A test enforces it.
 - Ceremony hygiene: server-issued single-use challenges (2-min TTL,
   in-memory), and clientDataJSON origin + type checks and the
   authenticator-data RP-hash/user-present checks on every ceremony.
@@ -505,6 +520,20 @@ while one is authorized.
       OpenWRT's kernel config, and `console=ttyS0` comes from the
       prebuilt DTB anyway.
     - Owner access for debugging: a separate dev image, not a UI toggle.
+- **Separate LAN-side and WAN-side identities (to do).** The identity
+  profile (§5, item 6) covers only the uplink — what the hotel network
+  sees. The network MistUI broadcasts has its own fingerprint, visible to
+  anyone nearby and to the venue's wireless monitoring: the AP's BSSID
+  (today the radio's real MediaTek/GL.iNet MAC), the SSID, and the beacon's
+  capabilities. Goal: a separate selector for each side — e.g. the LAN
+  looks like a phone's personal hotspot (iPhone or Android: matching OUI,
+  hotspot-style SSID), while the WAN appears as a different device — and
+  the two must never be linkable (different vendor, no shared MAC bits).
+  Open: how far the beacon can be made to match a real phone (MT7628's
+  rates/HT capabilities and vendor IEs may still say "MediaTek router");
+  whether the AP and STA on the one radio take independent MACs on this
+  driver; rolling the AP side kicks every client, so it rolls rarely and
+  never on a schedule mid-use.
 - **Encryption at rest (to do).** Everything on the overlay is plaintext
   today: the mistd state file, the WireGuard private key and saved uplink
   credentials in UCI, the device CA key. Anyone with the flash (serial,

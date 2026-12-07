@@ -821,8 +821,27 @@ $('mac-profile').addEventListener('change', async (e) => {
   if (!r.ok) alert('could not save identity profile');
 });
 
+// The trust guide lives on the router's plain-HTTP listener, so it is
+// reachable even from a browser that does not trust the router; ?help keeps
+// it from bouncing straight back here.
+const trustHelpURL = `http://${location.hostname}/?help`;
+document.querySelectorAll('a.trust-help').forEach((a) => { a.href = trustHelpURL; });
+document.querySelectorAll('a.trust-help-plain').forEach((a) => {
+  a.href = `http://${location.hostname}/`;
+  a.textContent = location.hostname;
+});
+
+// A certificate problem, as opposed to a cancelled prompt. Chrome reports
+// it as NotAllowedError with a message about TLS certificate errors.
+function isTrustFailure(e) {
+  return !!e && (e.name === 'SecurityError' || /certificate/i.test(e.message || ''));
+}
+
 // passkeyError turns a WebAuthn failure into something a person can act on.
 function passkeyError(e) {
+  if (isTrustFailure(e)) {
+    return `The browser refused passkeys here because it doesn't trust this router's certificate yet. Open ${trustHelpURL} for the steps.`;
+  }
   switch (e && e.name) {
     case 'NotAllowedError':
       return 'The passkey prompt was cancelled or timed out. Try again.';
@@ -830,8 +849,6 @@ function passkeyError(e) {
       return 'This device already has a passkey for this router. Use another device or security key.';
     case 'NotVerifiedError':
       return 'That passkey only registered a touch. Use one that checks your fingerprint, face or PIN (on a security key, set a PIN first).';
-    case 'SecurityError':
-      return 'The browser refused passkeys here: it must fully trust this router\'s certificate first.';
     default:
       return `Passkey step failed: ${(e && e.message) || e}`;
   }

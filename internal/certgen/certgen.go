@@ -37,6 +37,7 @@ type Material struct {
 	CertPath string // TLS leaf certificate
 	KeyPath  string // TLS leaf private key
 	CAPath   string // device CA certificate — the one users trust once
+	CAName   string // the CA's name as browsers list it, e.g. "MistUI Device CA (mist.lan) DC7F-99FD"
 }
 
 // EnsureMaterial returns TLS material for host under dir, creating the
@@ -50,6 +51,11 @@ func EnsureMaterial(dir, host string) (Material, error) {
 	}
 	caKeyPath := filepath.Join(dir, "ca-key.pem")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Material{}, err
+	}
+	// MkdirAll leaves an existing dir's mode alone, and a keep-settings
+	// sysupgrade restores the files but recreates their dirs 0755.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		return Material{}, err
 	}
 
@@ -69,6 +75,7 @@ func EnsureMaterial(dir, host string) (Material, error) {
 			return Material{}, err
 		}
 	}
+	m.CAName = caCert.Subject.CommonName
 	return m, nil
 }
 
