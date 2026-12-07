@@ -57,6 +57,7 @@ package/mistui/       OpenWRT package (Makefile, procd init, uci-defaults)
 scripts/dev-deploy.sh build for a target + deploy to a live router
 scripts/build-image.sh flashable image with MistUI baked in (Image Builder)
 scripts/dev-vm.sh     a disposable OpenWRT VM (QEMU) to run MistUI without a router
+scripts/ns-smoke.sh   browser test of the trust page, no VM or root (namespaces)
 scripts/vm/           VM helpers: serial-console shell, feed proxy, UI smoke test
 scripts/check-bootloader.py  read-only check of a router's U-Boot + its env
 ```
@@ -68,6 +69,20 @@ go test ./...
 go run ./cmd/mistd -addr 127.0.0.1:8080 -db /tmp/mistui-state.json
 # browse http://127.0.0.1:8080
 ```
+
+## Test the trust page without a VM
+
+```sh
+scripts/ns-smoke.sh   # scripts/ui/trust-flow.mjs: untrusted → install CA → app → factory reset
+```
+
+Runs a host-built `mistd` and headless Chromium inside private user,
+network and PID namespaces: real ports 80/443 on a loopback only the test
+sees, a throwaway browser certificate store (never yours), nothing left
+running afterwards. Needs Node + Playwright (`NODE_PATH` for a global
+install), `certutil` and `openssl`; no root, no QEMU. Host `mistd` has no
+OpenWRT underneath, so it covers the trust page, certificates and sign-in,
+not networking.
 
 ## Test without a router (VM)
 
