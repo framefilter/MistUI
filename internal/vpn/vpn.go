@@ -7,6 +7,9 @@ package vpn
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/framefilter/mistui/internal/netcfg"
 	"github.com/framefilter/mistui/internal/run"
@@ -23,6 +26,7 @@ type Connector interface {
 	Up(ctx context.Context, iface string) error
 	Down(ctx context.Context, iface string) error
 	Status(ctx context.Context) (string, error)
+	Tunnel(ctx context.Context) (Tunnel, error)
 	SetKillSwitch(ctx context.Context, enabled bool) error
 	KillSwitch(ctx context.Context) (bool, error)
 }
@@ -88,8 +92,14 @@ func (c UCIConnector) Import(ctx context.Context, cfg *Config) error {
 			set("endpoint_host", p.EndpointHost)
 			set("endpoint_port", p.EndpointPort)
 		}
-		if p.PersistentKeepalive != "" {
+		// A keepalive keeps the hotel's NAT mapping open, and keeps
+		// handshakes current so Tunnel can tell a live tunnel from a dead
+		// one. A config that sets one (0 included) is left as written.
+		switch {
+		case p.PersistentKeepalive != "":
 			set("persistent_keepalive", p.PersistentKeepalive)
+		case p.EndpointHost != "":
+			set("persistent_keepalive", DefaultKeepalive)
 		}
 	}
 
@@ -141,4 +151,52 @@ func (c UCIConnector) Down(ctx context.Context, iface string) error {
 // simply means the tunnel is down.
 func (c UCIConnector) Status(ctx context.Context) (string, error) {
 	return c.run.Run(ctx, "wg", "show", Iface)
+}
+
+// DefaultKeepalive (seconds) is set on a peer whose config names none.
+const DefaultKeepalive = "25"
+
+// HandshakeFresh is how recent the last handshake must be for the tunnel
+// to count as connected. WireGuard renegotiates a session every 2 minutes
+// while packets flow, and the keepalive keeps packets flowing, so a
+// working tunnel's last handshake is never much older than that. A config
+// that turned the keepalive off can read as stale while idle.
+const HandshakeFresh = 3 * time.Minute
+
+// Tunnel is whether the tunnel is carrying traffic, not just configured.
+// An interface that exists says only that netifd accepted it: on a network
+// that blocks WireGuard it exists, never handshakes, and carries nothing.
+type Tunnel struct {
+	Up        bool      // the interface exists
+	Handshake time.Time // the latest handshake with any peer; zero if none
+}
+
+// Connected reports a recent handshake.
+func (t Tunnel) Connected(now time.Time) bool {
+	return t.Up && !t.Handshake.IsZero() && now.Sub(t.Handshake) < HandshakeFresh
+}
+
+// Tunnel reads `wg show <iface> latest-handshakes` ("<peer key>\t<unix
+// time>" per peer, 0 for never). An error means the interface is absent:
+// the tunnel is down.
+func (c UCIConnector) Tunnel(ctx context.Context) (Tunnel, error) {
+	out, err := c.run.Run(ctx, "wg", "show", Iface, "latest-handshakes")
+	if err != nil {
+		return Tunnel{}, nil
+	}
+	t := Tunnel{Up: true}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		n, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil || n <= 0 {
+			continue
+		}
+		if h := time.Unix(n, 0); h.After(t.Handshake) {
+			t.Handshake = h
+		}
+	}
+	return t, nil
 }

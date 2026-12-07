@@ -57,11 +57,12 @@ func newPortalHarness(t *testing.T, reply string) *portalHarness {
 
 func fastPortalTimers(t *testing.T) {
 	t.Helper()
-	ow, op, os_, oe := portalWindow, portalProbeEvery, portalScoutFor, portalScoutEvery
+	ow, op, os_, oe, oh := portalWindow, portalProbeEvery, portalScoutFor, portalScoutEvery, handshakeWait
 	portalWindow, portalProbeEvery = 2*time.Second, 50*time.Millisecond
 	portalScoutFor, portalScoutEvery = time.Second, 50*time.Millisecond
+	handshakeWait = 200 * time.Millisecond
 	t.Cleanup(func() {
-		portalWindow, portalProbeEvery, portalScoutFor, portalScoutEvery = ow, op, os_, oe
+		portalWindow, portalProbeEvery, portalScoutFor, portalScoutEvery, handshakeWait = ow, op, os_, oe, oh
 	})
 }
 

@@ -2,8 +2,11 @@ package vpn
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A realistic provider export: comments, IPv6, preshared key, keepalive.
@@ -126,5 +129,60 @@ func TestImportGeneratesUCI(t *testing.T) {
 	_ = c.Down(context.Background(), Iface)
 	if rec.cmds[len(rec.cmds)-2] != "ifup wg0" || rec.cmds[len(rec.cmds)-1] != "ifdown wg0" {
 		t.Errorf("up/down commands: %v", rec.cmds[len(rec.cmds)-2:])
+	}
+}
+
+// A peer with an endpoint and no keepalive gets the default one; one
+// that sets its own (even 0) keeps it.
+func TestImportKeepaliveDefault(t *testing.T) {
+	cfg, err := ParseConfig(strings.Replace(sampleConf, "PersistentKeepalive = 25\n", "", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingRunner{}
+	if err := NewUCIConnectorWithRunner(rec).Import(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if all := strings.Join(rec.cmds, "\n"); !strings.Contains(all, "persistent_keepalive="+DefaultKeepalive) {
+		t.Fatalf("no default keepalive:\n%s", all)
+	}
+
+	cfg, _ = ParseConfig(strings.Replace(sampleConf, "PersistentKeepalive = 25", "PersistentKeepalive = 0", 1))
+	rec = &recordingRunner{}
+	_ = NewUCIConnectorWithRunner(rec).Import(context.Background(), cfg)
+	if all := strings.Join(rec.cmds, "\n"); !strings.Contains(all, "persistent_keepalive=0") || strings.Contains(all, "persistent_keepalive=25") {
+		t.Fatalf("explicit keepalive 0 not kept:\n%s", all)
+	}
+}
+
+type scriptedRunner struct {
+	out string
+	err error
+}
+
+func (r scriptedRunner) Run(context.Context, string, ...string) (string, error) { return r.out, r.err }
+
+func TestTunnelLiveness(t *testing.T) {
+	now := time.Now()
+	recent := strconv.FormatInt(now.Add(-40*time.Second).Unix(), 10)
+	old := strconv.FormatInt(now.Add(-10*time.Minute).Unix(), 10)
+	for _, tc := range []struct {
+		name      string
+		r         scriptedRunner
+		up, alive bool
+	}{
+		{"interface absent", scriptedRunner{err: errors.New("Unable to access interface")}, false, false},
+		{"never handshaked", scriptedRunner{out: "peerA=\t0"}, true, false},
+		{"recent handshake", scriptedRunner{out: "peerA=\t0\npeerB=\t" + recent}, true, true},
+		{"stale handshake", scriptedRunner{out: "peerA=\t" + old}, true, false},
+		{"garbage", scriptedRunner{out: "peerA=\tsoon"}, true, false},
+	} {
+		tun, err := NewUCIConnectorWithRunner(tc.r).Tunnel(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if tun.Up != tc.up || tun.Connected(now) != tc.alive {
+			t.Errorf("%s: up=%v connected=%v, want %v %v", tc.name, tun.Up, tun.Connected(now), tc.up, tc.alive)
+		}
 	}
 }

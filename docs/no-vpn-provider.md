@@ -78,8 +78,9 @@ Endpoint = engage.cloudflareclient.com:2408
 
 **4. Paste it into MistUI.** Open `wgcf-profile.conf` in a text editor, copy
 the whole thing, and paste it into the VPN step of the first-boot wizard —
-or, later, into **Import config** on the dashboard's VPN card. Then connect
-as normal.
+or, later, into the dashboard's VPN card (it opens the import form when no
+VPN is set up; otherwise it's under **Import WireGuard configuration**).
+Then connect as normal.
 
 The `MTU = 1280` line matters; leave it alone. The `DNS = 1.1.1.1` line is
 harmless but has no effect — MistUI sends every lookup through its own
@@ -101,10 +102,15 @@ don't need.
 ## When it doesn't work
 
 **Connects at home, fails at the hotel.** WARP uses UDP port 2408 by
-default, and locked-down guest networks often block it. There is no fix
-inside MistUI today; a paid VPN provider that offers TCP or port-443
-fallback will get through where WARP won't. This is the most common failure
-and the main practical reason not to rely on WARP as your only option.
+default, and locked-down guest networks often block it. MistUI tells you
+when this happens: the VPN card says **Not connecting** and the status at
+the top reads **VPN not connecting · no traffic**. While the tunnel is up
+but not connecting, nothing gets through, so disconnect it (and turn off
+the kill switch, if it's on) to use the network without it. There is no
+way around the block inside MistUI today; a paid VPN provider that offers
+TCP or port-443 fallback will get through where WARP won't. This is the
+most common failure and the main practical reason not to rely on WARP as
+your only option.
 
 **Sites show CAPTCHAs or block you.** Lots of traffic exits from Cloudflare's
 addresses, so some sites treat them with suspicion. Everything behind the

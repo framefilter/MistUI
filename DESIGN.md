@@ -270,6 +270,17 @@ join:
    an honest, bounded window instead.
 3. **Clear.** Re-probe until connectivity is real, then bring up the VPN and
    kill switch and exit portal mode.
+4. **Confirm the tunnel.** An interface that exists is not a tunnel that
+   works: on a network that blocks WireGuard, `ifup` succeeds and nothing
+   ever handshakes. "Connected" means a handshake in the last 3 minutes
+   (`wg show … latest-handshakes`; import adds a 25 s keepalive when the
+   config names none, so a working tunnel stays fresh). After restoring,
+   mistd waits briefly for one and otherwise says the VPN isn't
+   connecting; the dashboard never calls a tunnel that doesn't handshake
+   *Protected*. With `AllowedIPs = 0.0.0.0/0` a dead tunnel black-holes
+   traffic whether or not the kill switch is on, so the advice is to
+   disconnect it. This is also the trigger a WARP fallback would use
+   (`docs/cloudflare-warp.md` §5).
 
 Corollary policy: the STA MAC is rolled *before* joining an uplink, never
 while one is authorized.

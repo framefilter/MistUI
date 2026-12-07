@@ -101,15 +101,25 @@ func (s *Server) enterPortalMode(ctx context.Context, portalURL string) {
 	s.kickPortalWatch()
 }
 
+// handshakeWait is how long exitPortalMode gives the tunnel to handshake
+// before it says the VPN isn't connecting.
+var handshakeWait = 12 * time.Second
+
 // exitPortalMode restores the saved posture (and brings the VPN up when
-// one is configured — §5.1 step 3), then clears the record.
+// one is configured — §5.1 step 3), then clears the record. It does not
+// call the VPN restored until the tunnel has handshaked: `ifup` succeeding
+// says only that netifd accepted the interface, and on a network that
+// blocks WireGuard the restored kill switch would leave the owner with no
+// internet under a note saying all is well.
 func (s *Server) exitPortalMode(ctx context.Context, note string) {
 	rec := s.portalRecord()
 	if rec == nil {
 		return
 	}
 	slog.Warn("portal mode: restoring protections", "reason", note)
+	vpnConfigured := false
 	if raw, _ := s.store.Config(vpnSummaryKey); raw != nil {
+		vpnConfigured = true
 		if err := s.vpn.Up(ctx, s.wgIface); err != nil {
 			slog.Error("portal mode: vpn up", "err", err)
 		}
@@ -130,7 +140,38 @@ func (s *Server) exitPortalMode(ctx context.Context, note string) {
 		}
 	}
 	_ = s.store.DeleteConfig(portalModeKey)
+	// Everything is restored first (the wait must not hold the kill switch
+	// open); then the note says whether the tunnel actually came up.
+	if vpnConfigured && !s.awaitHandshake(ctx, handshakeWait) {
+		slog.Warn("portal mode: vpn not handshaking after restore")
+		// The tunnel routes everything into itself, so while it is up and
+		// not connecting nothing gets through, kill switch or not.
+		if rec.SavedKS {
+			note += " — but the VPN isn't connecting on this network, so nothing gets through. To use this network without it, disconnect the VPN and turn off the kill switch."
+		} else {
+			note += " — but the VPN isn't connecting on this network, so nothing gets through. Disconnect the VPN to use this network without it."
+		}
+	}
 	s.setPortalNote(note)
+}
+
+// awaitHandshake polls the tunnel until it has a fresh handshake, for at
+// most wait.
+func (s *Server) awaitHandshake(ctx context.Context, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		if t, err := s.vpn.Tunnel(ctx); err == nil && t.Connected(time.Now()) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // cancelPortalMode drops the pause without restoring anything — the user

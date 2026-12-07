@@ -1,7 +1,9 @@
 # Investigation — Cloudflare WARP as a VPN alternative
 
-**Status:** investigation only. Nothing is implemented; no decision is made.
-Permission to test is being sought from Cloudflare (§6.1).
+**Status:** investigation. Option A (§4A) shipped as a guide, and the
+tunnel-liveness fix (§5.1) is done; the fallback itself (§4B, §5) is not
+built and no decision is made. Permission to test is being sought from
+Cloudflare (§6.1).
 
 **Goal.** A **temporary fallback** — a switch the user can flip when their
 own VPN is being blocked by the network they're on, engaging after the
@@ -190,6 +192,21 @@ check. `/api/vpn/status` should distinguish *up* from *carrying traffic*,
 and `exitPortalMode` should wait briefly for a handshake before declaring
 victory.
 
+**Done (December 2026).** `vpn.Tunnel` reads `wg show wg0
+latest-handshakes`. `/api/vpn/status` adds `connected` (a handshake in the
+last 3 minutes) and `handshake` alongside `up`. `exitPortalMode` restores
+everything, then waits up to 12 s for a handshake and, if none comes, says
+so in its note instead of "protections restored". The dashboard says
+*Connecting…*, then *Not connecting* (never answered) or *Not responding*
+(answered once, gone quiet), and the status pill no longer says
+*Protected* for a dead tunnel. Import sets `persistent_keepalive = 25` on
+a peer whose config names none, so a working tunnel's handshake stays
+fresh even when idle; a config that sets its own (0 included) is left as
+written. One correction to the bug as described above: with the kill
+switch *off* a dead tunnel black-holes traffic too, because the peer's
+`AllowedIPs = 0.0.0.0/0` routes everything into it, so the advice in both
+cases is "disconnect the VPN".
+
 Fix that, and the fallback trigger is free: **no handshake within the
 timeout ⇒ this network is blocking your VPN ⇒ offer the switch.** No new
 detection machinery, and the offer appears at the exact moment the user is
@@ -314,10 +331,8 @@ Required before shipping option B, in order of preference:
 
 1. **Ship option A now** — done, `docs/no-vpn-provider.md`. Costs a page,
    works on the current build, carries no ToS exposure for the project.
-2. **Fix the tunnel-liveness gap (§5.1) independently of all of this.** It
-   is a real bug in the portal machinery's honesty guarantees, it is a
-   handful of lines, and it is the fallback's trigger for free. Do it
-   whatever Cloudflare says.
+2. **Fix the tunnel-liveness gap (§5.1) independently of all of this.**
+   Done — see §5.1.
 3. **Resolve §6.1 before writing option B.** The engineering is small
    enough that it should not start until the terms question has an answer.
 4. **If cleared, build the fallback, not a third VPN option.** Offered when
