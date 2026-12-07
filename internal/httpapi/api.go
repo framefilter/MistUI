@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,10 @@ type Server struct {
 	origins []string
 	chals   *ttlSet // outstanding ceremony challenges
 	stepUps *ttlSet // one-shot step-up credits, keyed by session token
+	// verified holds each session's "confirmed it's you" window (confirm.go).
+	verified *verifiedSet
+	regMu    sync.Mutex // serializes registrations
+	pair     pairing    // the open "add a device" pairing, if any (pair.go)
 
 	// Portal-mode machinery (§5.1): the watch goroutine, its wake-up
 	// channel, an injectable prober, and the last human-readable outcome.
@@ -52,6 +57,7 @@ func New(st *store.Store, conn vpn.Connector, wifi netcfg.WiFi, dnsSvc *dns.Serv
 		rpID: rpID, origins: origins,
 		chals:      newTTLSet(challengeTTL),
 		stepUps:    newTTLSet(stepUpTTL),
+		verified:   newVerifiedSet(),
 		portalKick: make(chan struct{}, 1),
 		probe:      defaultProbe,
 	}
@@ -76,6 +82,16 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/stepup/begin", s.requireSession(s.stepUpBegin))
 	m.HandleFunc("POST /api/stepup/finish", s.requireSession(s.stepUpFinish))
 	m.HandleFunc("POST /api/recovery/regenerate", s.requireSession(s.requireStepUp(s.recoveryRegenerate)))
+	m.HandleFunc("GET /api/passkeys", s.requireSession(s.passkeyList))
+	m.HandleFunc("POST /api/passkeys/remove", s.requireSession(s.requireVerified(s.passkeyRemove)))
+	m.HandleFunc("POST /api/pair/start", s.requireSession(s.requireVerified(s.pairStart)))
+	m.HandleFunc("GET /api/pair/status", s.requireSession(s.pairStatus))
+	m.HandleFunc("POST /api/pair/cancel", s.requireSession(s.pairCancel))
+	m.HandleFunc("POST /api/pair/begin", s.pairBegin)
+	m.HandleFunc("POST /api/pair/finish", s.pairFinish)
+	m.HandleFunc("GET /api/security/notice", s.requireSession(s.noticeGet))
+	m.HandleFunc("POST /api/security/notice/ack", s.requireSession(s.noticeAck))
+	m.HandleFunc("POST /api/security/notice/reject", s.requireSession(s.noticeReject))
 	m.HandleFunc("POST /api/vpn/import", s.requireSession(s.vpnImport))
 	m.HandleFunc("GET /api/vpn/config", s.requireSession(s.vpnConfig))
 	m.HandleFunc("POST /api/vpn/up", s.requireSession(s.vpnUp))
@@ -135,9 +151,15 @@ func sessionToken(r *http.Request) string {
 	return ""
 }
 
+// backgroundHeader marks the UI's own status polling. Such reads do not
+// slide the idle timeout, so an open dashboard tab still locks itself after
+// sessionIdle of no real use. Only GETs qualify: a change is always use.
+const backgroundHeader = "X-Mist-Background"
+
 func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.sessionValid(r, true) { // a real request; slide the idle timeout
+		slide := !(r.Method == http.MethodGet && r.Header.Get(backgroundHeader) == "1")
+		if !s.sessionValid(r, slide) { // a real request slides the idle timeout
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -155,7 +177,17 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	// Passive check — does not slide the idle timeout, so background polling
 	// can't keep a session alive.
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": s.sessionValid(r, false)})
+	ok := s.sessionValid(r, false)
+	resp := map[string]any{"authenticated": ok}
+	if ok {
+		// Whether a recovery code exists: false after one was spent, until
+		// a new passkey (or a step-up regenerate) mints the next.
+		have, err := s.hasRecoveryCode()
+		if err == nil {
+			resp["recoveryCode"] = have
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 const vpnSummaryKey = "vpn_summary"

@@ -62,3 +62,22 @@ func TestSessionDeleteAndMissing(t *testing.T) {
 		t.Error("deleted token still present")
 	}
 }
+
+func TestSessionKindSurvivesBump(t *testing.T) {
+	st := testStore(t)
+	now := time.Now().Truncate(time.Second)
+	if err := st.PutSessionKind("rec", "recovery", now, now); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.PutSession("pk", now, now)
+	if err := st.BumpSession("rec", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, seen, kind, ok, _ := st.SessionInfo("rec")
+	if !ok || kind != "recovery" || !seen.Equal(now.Add(time.Minute)) {
+		t.Fatalf("recovery session after bump: ok=%v kind=%q seen=%v", ok, kind, seen)
+	}
+	if _, _, kind, _, _ := st.SessionInfo("pk"); kind != SessionPasskey {
+		t.Fatalf("plain session kind %q, want %q", kind, SessionPasskey)
+	}
+}

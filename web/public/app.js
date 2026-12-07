@@ -21,19 +21,31 @@ const bufToB64url = (buf) =>
 // Auth endpoints legitimately return 401 as part of their flow; every other
 // 401 means the session lapsed (idle timeout), so we bounce to the lock
 // screen instead of showing a cryptic error.
-const AUTH_PATHS = ['/api/login', '/api/register', '/api/session'];
+const AUTH_PATHS = ['/api/login', '/api/register', '/api/session', '/api/pair/begin', '/api/pair/finish'];
 
-async function api(method, path, body) {
+// opts.background marks the dashboard's own status polling: the server
+// does not count it as use, so an unattended tab still locks itself.
+async function api(method, path, body, opts = {}) {
+  const epoch = viewEpoch;
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (opts.background) headers['X-Mist-Background'] = '1';
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-  if (res.status === 401 && !AUTH_PATHS.some((p) => path.startsWith(p))) {
+  // A 401 means the session lapsed only if nothing changed while the
+  // request was out: on a slow router, a reply can arrive after the owner
+  // locked, unlocked or registered a passkey (each a new session), and the
+  // old session's refusal says nothing about the current one. Background
+  // polls never decide this here; pollStatus does.
+  if (res.status === 401 && !opts.background && epoch === viewEpoch &&
+      !AUTH_PATHS.some((p) => path.startsWith(p))) {
     sessionLapsed();
   }
   return { ok: res.ok, status: res.status, data };
@@ -43,17 +55,22 @@ let lapsing = false;
 function sessionLapsed() {
   if (lapsing) return; // avoid a storm from concurrent calls
   lapsing = true;
-  setStatus('locked', 'warn');
+  setStatus('Locked', 'warn');
   $('lock').classList.add('hidden');
   show('view-login');
-  say('login-out', 'Session timed out — unlock again to continue.');
+  say('login-out', 'Locked after 15 minutes without use. Unlock to continue.');
   setTimeout(() => { lapsing = false; }, 1000);
 }
 
 // --- view plumbing ---
 
-const VIEWS = ['view-setup', 'view-recovery', 'view-login', 'view-wizard', 'view-dash'];
+const VIEWS = ['view-setup', 'view-recovery', 'view-rekey', 'view-pair', 'view-login', 'view-wizard', 'view-dash'];
+// Bumped on every view change and every new session: a result from before
+// (lock, unlock, recovery, a passkey added) describes a page or session that
+// is no longer current.
+let viewEpoch = 0;
 function show(view) {
+  viewEpoch++;
   for (const v of VIEWS) $(v).classList.toggle('hidden', v !== view);
 }
 
@@ -69,13 +86,57 @@ function say(id, msg) {
   el.classList.remove('hidden');
 }
 
+// busy disables a button while its request runs, so a second click can't
+// send it twice, and says what is happening on the button itself.
+function busy(btn, on, label) {
+  if (on) {
+    btn.dataset.label = btn.textContent;
+    if (label) btn.textContent = label;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  } else {
+    if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+  }
+}
+
+// A name for a new passkey, guessed from the browser; the owner can edit it.
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad'
+    : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac'
+    : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'This device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox'
+    : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  return br ? `${os}, ${br}` : os;
+}
+
 // --- WebAuthn ceremonies ---
 
-async function register() {
-  const begin = await api('POST', '/api/register/begin');
+async function register(label = '') {
+  let begin = await api('POST', '/api/register/begin');
+  if (begin.status === 428) {
+    // Adding a passkey to a provisioned router: confirm it's you first.
+    await stepUp(begin.data.purpose);
+    begin = await api('POST', '/api/register/begin');
+  }
   if (!begin.ok) throw new Error(`begin: ${begin.status}`);
-  const o = begin.data;
-  const cred = await navigator.credentials.create({
+  const cred = await createCredential(begin.data);
+  const finish = await api('POST', '/api/register/finish', {
+    clientDataJSON: b64(cred.response.clientDataJSON),
+    attestationObject: b64(cred.response.attestationObject),
+    label,
+  });
+  if (!finish.ok) throw new Error(`finish: ${finish.status}`);
+  viewEpoch++; // the first passkey, or a recovery session's, issues a new session
+  return finish.data; // { registered, credentialId, recoveryCode? }
+}
+
+// createCredential asks the browser for a new passkey, from the options a
+// register/begin (or pair/begin) answered with.
+async function createCredential(o) {
+  return navigator.credentials.create({
     publicKey: {
       rp: { id: o.rpId, name: 'MistUI' },
       user: {
@@ -86,15 +147,13 @@ async function register() {
       challenge: b64urlToBuf(o.challenge),
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }], // ES256 only
       authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
+      excludeCredentials: (o.excludeCredentialIds || []).map((id) => ({
+        type: 'public-key',
+        id: b64urlToBuf(id),
+      })),
       attestation: 'none', // trust-on-first-use: the server ignores it anyway
     },
   });
-  const finish = await api('POST', '/api/register/finish', {
-    clientDataJSON: b64(cred.response.clientDataJSON),
-    attestationObject: b64(cred.response.attestationObject),
-  });
-  if (!finish.ok) throw new Error(`finish: ${finish.status}`);
-  return finish.data; // { registered, credentialId, recoveryCode? }
 }
 
 async function loginPasskey() {
@@ -121,10 +180,13 @@ async function loginPasskey() {
   if (!finish.ok) throw new Error(`finish: ${finish.status}`);
 }
 
-// stepUp runs the fresh-assertion ceremony (§4.2): one passkey touch, one
-// destructive action.
-async function stepUp() {
-  const begin = await api('POST', '/api/stepup/begin');
+// stepUp runs the fresh-assertion ceremony (§4.2). The passkey must verify
+// the person (fingerprint, face or PIN), not just register a touch.
+// purpose: 'action' (one destructive action), 'manage' (a few minutes of
+// adding and removing passkeys) or 'notice' (answering the recovery
+// notice, with a passkey from before it); the server's 428 names it.
+async function stepUp(purpose = 'action') {
+  const begin = await api('POST', '/api/stepup/begin', { purpose });
   if (!begin.ok) throw new Error(`step-up begin: ${begin.status}`);
   const o = begin.data;
   const cred = await navigator.credentials.get({
@@ -135,7 +197,7 @@ async function stepUp() {
         type: 'public-key',
         id: b64urlToBuf(id),
       })),
-      userVerification: 'preferred',
+      userVerification: 'required',
     },
   });
   const finish = await api('POST', '/api/stepup/finish', {
@@ -143,18 +205,35 @@ async function stepUp() {
     authenticatorData: b64(cred.response.authenticatorData),
     clientDataJSON: b64(cred.response.clientDataJSON),
     signature: b64(cred.response.signature),
+    purpose,
   });
+  if (finish.data.notVerified) {
+    const e = new Error('not verified');
+    e.name = 'NotVerifiedError';
+    throw e;
+  }
   if (!finish.ok) throw new Error(`step-up finish: ${finish.status}`);
 }
 
 // withStepUp calls a destructive endpoint, satisfying the 428 contract:
-// touch first, and if the credit lapsed anyway (expiry, daemon restart),
-// touch once more and retry.
+// confirm first, and if the credit lapsed anyway (expiry, daemon restart),
+// confirm once more and retry.
 async function withStepUp(method, path, body) {
-  await stepUp();
+  await stepUp('action');
   let r = await api(method, path, body);
   if (r.status === 428) {
-    await stepUp();
+    await stepUp(r.data.purpose);
+    r = await api(method, path, body);
+  }
+  return r;
+}
+
+// withConfirm calls a passkey-management endpoint: straight away if the
+// owner confirmed in the last few minutes, otherwise after confirming.
+async function withConfirm(method, path, body) {
+  let r = await api(method, path, body);
+  if (r.status === 428) {
+    await stepUp(r.data.purpose);
     r = await api(method, path, body);
   }
   return r;
@@ -162,38 +241,52 @@ async function withStepUp(method, path, body) {
 
 // --- flows ---
 
+let hasRecoveryCode = true;
+
 async function refresh() {
   $('lock').classList.add('hidden'); // shown only once authenticated
-  const h = await api('GET', '/api/health');
-  if (!h.ok) { setStatus('offline', 'err'); return; }
+  let h;
+  try { h = await api('GET', '/api/health'); } catch { h = { ok: false }; }
+  if (!h.ok) { setStatus('Router unreachable', 'err'); return; }
 
   if (!h.data.provisioned) {
-    setStatus('setup needed', 'warn');
+    setStatus('Setup needed', 'warn');
     show('view-setup');
     return;
   }
   const s = await api('GET', '/api/session');
   if (!s.data.authenticated) {
-    setStatus('locked', 'warn');
+    setStatus('Locked', 'warn');
     show('view-login');
     return;
   }
+  hasRecoveryCode = s.data.recoveryCode !== false;
   // Authenticated: wizard until the travel network exists, then dashboard.
   const wifi = await api('GET', '/api/wifi/status');
   if (wifi.ok && !wifi.data.apEnabled) {
-    setStatus('setup', 'warn');
+    setStatus('Setup', 'warn');
     $('lock').classList.remove('hidden');
     show('view-wizard');
     wizardStep(1);
     return;
   }
-  setStatus('ready', 'ok');
+  setStatus('Checking…');
   $('lock').classList.remove('hidden');
   show('view-dash');
   await refreshDash(wifi.ok ? wifi.data : {});
+  startPolling();
 }
 
+// What the dashboard knows right now; renderProtection() turns it into the
+// header pill, so the pill answers "am I protected?" rather than "is the
+// page loaded?".
+// portal: undefined until the first internet check answers, null if the
+// check itself failed.
+const dash = { wifi: null, vpnUp: false, vpnConfigured: null, ks: false, portal: undefined };
+
 async function refreshDash(wifiData) {
+  // Like pollStatus: results that arrive after a view change are dropped.
+  const epoch = viewEpoch;
   const [v, c, ks, mm, mp, dn] = await Promise.all([
     api('GET', '/api/vpn/status'),
     api('GET', '/api/vpn/config'),
@@ -202,32 +295,26 @@ async function refreshDash(wifiData) {
     api('GET', '/api/privacy/mac-profile'),
     api('GET', '/api/dns'),
   ]);
-  $('vpn-status').textContent = v.ok
-    ? (v.data.up ? (v.data.detail || 'connected') : 'disconnected')
-    : 'status unavailable';
-  // No tunnel: say so instead of offering Connect/Disconnect, and lead
-  // with the import. The kill switch stays reachable only if it is on, so
-  // a switch left on (which blocks everything) can still be turned off.
-  const noVpn = c.ok && !c.data.configured;
-  const ksOn = ks.ok && !!ks.data.enabled;
-  if (ks.ok) $('killswitch').checked = ksOn;
-  $('vpn-none').classList.toggle('hidden', !noVpn);
-  $('vpn-controls').classList.toggle('hidden', noVpn);
-  $('vpn-status').classList.toggle('hidden', noVpn);
-  $('killswitch-row').classList.toggle('hidden', noVpn && !ksOn);
+  if (epoch !== viewEpoch) return;
+  if (c.ok) dash.vpnConfigured = !!c.data.configured;
+  if (ks.ok) dash.ks = !!ks.data.enabled;
+  if (v.ok) dash.vpnUp = !!v.data.up;
+  renderVpn(v);
   if (c.ok && c.data.configured) {
     const s = c.data.summary || {};
     $('vpn-summary').textContent =
-      `configured — endpoint ${(s.endpoints || []).join(', ') || 'n/a'}; ` +
-      `tunnel routes ${(s.allowedIPs || []).join(', ') || 'n/a'}`;
+      `Endpoint ${(s.endpoints || []).join(', ') || 'unknown'} · ` +
+      `routes ${(s.allowedIPs || []).join(', ') || 'none'}`;
     $('vpn-summary').classList.remove('hidden');
     $('vpn-import-details').open = false;
-  } else if (noVpn) {
+  } else if (c.ok) {
     $('vpn-summary').classList.add('hidden');
     $('vpn-import-details').open = true;
   }
   if (dn.ok) renderDNS(dn.data);
   refreshMaint();
+  refreshPasskeys();
+  refreshNotice();
   if (mm.ok) $('mac-mode').value = mm.data.mode;
   if (mp.ok) {
     const sel = $('mac-profile');
@@ -243,14 +330,102 @@ async function refreshDash(wifiData) {
   const w = wifiData.apEnabled !== undefined
     ? { ok: true, data: wifiData }
     : await api('GET', '/api/wifi/status');
-  if (w.ok) {
-    const d = w.data;
-    const uplink = d.uplinkSsid
-      ? `uplink “${d.uplinkSsid}” ${d.uplinkUp ? `up (${d.uplinkIp || 'no ip'})` : 'down'}`
-      : 'no wireless uplink configured';
-    $('net-summary').textContent = `travel network “${d.apSsid}” · ${uplink}`;
-    if (d.uplinkUp) checkPortal('dash');
+  if (epoch !== viewEpoch) return;
+  if (w.ok) renderNetwork(w.data);
+  renderProtection();
+  const p = await checkPortal('dash');
+  if (epoch !== viewEpoch) return;
+  dash.portal = p.ok ? p.data : null;
+  renderProtection();
+}
+
+// renderVpn shows the VPN card for the current state. With no tunnel it
+// says so instead of offering Connect/Disconnect, and leads with the
+// import. The kill switch stays reachable only if it is on, so a switch
+// left on (which blocks everything) can still be turned off.
+function renderVpn(v) {
+  const noVpn = dash.vpnConfigured === false;
+  $('killswitch').checked = dash.ks;
+  $('vpn-none').classList.toggle('hidden', !noVpn);
+  $('vpn-controls').classList.toggle('hidden', noVpn);
+  $('vpn-status').classList.toggle('hidden', noVpn);
+  $('killswitch-row').classList.toggle('hidden', noVpn && !dash.ks);
+  if (v) {
+    $('vpn-status').textContent = !v.ok ? 'Status unavailable'
+      : v.data.up ? `Connected${v.data.detail ? ` · ${v.data.detail}` : ''}` : 'Disconnected';
   }
+}
+
+function renderNetwork(d) {
+  dash.wifi = d;
+  $('net-ap').textContent = d.apEnabled && d.apSsid ? d.apSsid : 'Off';
+  $('net-uplink').textContent = !d.uplinkSsid
+    ? 'No Wi-Fi network chosen'
+    : d.uplinkUp
+      ? `${d.uplinkSsid} · ${d.uplinkIp || 'getting an address'}`
+      : `${d.uplinkSsid} · not connected`;
+}
+
+function renderProtection() {
+  // The pill speaks for the dashboard only; other views set their own.
+  if ($('view-dash').classList.contains('hidden')) return;
+  const w = dash.wifi;
+  const p = dash.portal;
+  const paused = p && p.pause && p.pause.active;
+  const online = p ? !!p.online : !!(w && w.uplinkUp);
+  $('dash-offline').classList.toggle('hidden',
+    !(w && w.uplinkUp && p && !p.online && !p.captive && !paused));
+  $('dash-recovery-banner').classList.toggle('hidden', hasRecoveryCode);
+
+  if (paused) return setStatus('Protections paused', 'warn');
+  // Don't call it online on the strength of a Wi-Fi link alone.
+  if (p === undefined && !dash.vpnUp && w && w.uplinkUp) return setStatus('Checking connection…');
+  if (p && p.captive && !p.online) return setStatus('Sign-in needed', 'warn');
+  if (!online) return setStatus('No internet', 'err');
+  if (dash.vpnUp) return setStatus('Protected', 'ok');
+  if (dash.vpnConfigured && dash.ks) return setStatus('VPN down · traffic blocked', 'warn');
+  if (dash.vpnConfigured) return setStatus('VPN off', 'warn');
+  return setStatus('Online · no VPN', 'warn');
+}
+
+// --- background status (the dashboard stays current while open) ---
+
+const POLL_MS = 15000;
+let pollTimer = null;
+let pollTick = 0;
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    if (document.hidden || $('view-dash').classList.contains('hidden')) return;
+    pollStatus().catch(() => {});
+  }, POLL_MS);
+}
+
+async function pollStatus() {
+  const bg = { background: true };
+  const epoch = viewEpoch;
+  const stale = () => epoch !== viewEpoch || $('view-dash').classList.contains('hidden');
+  const [w, v, ks] = await Promise.all([
+    api('GET', '/api/wifi/status', null, bg),
+    api('GET', '/api/vpn/status', null, bg),
+    api('GET', '/api/vpn/killswitch', null, bg),
+  ]);
+  if (stale()) return;
+  // Still on the same dashboard and refused: the session really lapsed.
+  if ([w, v, ks].some((r) => r.status === 401)) { sessionLapsed(); return; }
+  if (w.ok) renderNetwork(w.data);
+  if (v.ok) dash.vpnUp = !!v.data.up;
+  if (ks.ok) dash.ks = !!ks.data.enabled;
+  renderVpn(v);
+  // The portal check probes the internet, so only every fourth tick.
+  if (++pollTick % 4 === 0) {
+    const p = await checkPortal('dash', bg);
+    if (stale()) return;
+    if (p.status === 401) { sessionLapsed(); return; }
+    dash.portal = p.ok ? p.data : null;
+  }
+  renderProtection();
 }
 
 // --- encrypted DNS (§5 item 5) ---
@@ -303,8 +478,8 @@ $('dns-provider').addEventListener('change', async (e) => {
 
 let portalTimer = null;
 
-async function checkPortal(prefix) {
-  const p = await api('GET', '/api/net/portal');
+async function checkPortal(prefix, opts) {
+  const p = await api('GET', '/api/net/portal', null, opts);
   const box = $(prefix + '-portal');
   if (!p.ok || !box) return p;
   const d = p.data;
@@ -374,21 +549,24 @@ function wizardStep(n) {
   for (const i of [1, 2, 3]) $('wiz-' + i).classList.toggle('hidden', i !== n);
 }
 
-$('wiz-ap-save').addEventListener('click', async () => {
-  const r = await api('POST', '/api/wifi/ap', {
-    ssid: $('wiz-ap-ssid').value.trim(),
-    key: $('wiz-ap-key').value,
-  });
-  if (!r.ok) { alert(r.data.error || 'could not create network'); return; }
+$('wiz-ap-save').addEventListener('click', async (e) => {
+  const ssid = $('wiz-ap-ssid').value.trim();
+  const key = $('wiz-ap-key').value;
+  const bad = apInputProblem(ssid, key);
+  if (bad) { say('wiz-ap-out', bad); return; }
+  busy(e.target, true, 'Creating…');
+  const r = await api('POST', '/api/wifi/ap', { ssid, key });
+  busy(e.target, false);
+  if (!r.ok) { say('wiz-ap-out', `Not created: ${r.data.error || r.status}`); return; }
+  $('wiz-ap-out').classList.add('hidden');
   wizardStep(2);
 });
 
-$('wiz-scan').addEventListener('click', async () => {
-  $('wiz-networks').textContent = 'scanning…';
-  const r = await api('POST', '/api/wifi/scan');
-  if (!r.ok) { $('wiz-networks').textContent = r.data.error || 'scan failed'; return; }
+// --- choosing the internet uplink (wizard step 2 and the dashboard) ---
+
+function renderNetworks(prefix, nets) {
   const list = document.createElement('div');
-  for (const n of (r.data.networks || []).sort((a, b) => b.signal - a.signal)) {
+  for (const n of nets.sort((a, b) => b.signal - a.signal)) {
     const b = document.createElement('button');
     b.className = 'ghost net-item';
     const name = document.createElement('span');
@@ -404,39 +582,160 @@ $('wiz-scan').addEventListener('click', async () => {
     meta.append(bars);
     b.append(name, meta);
     b.addEventListener('click', () => {
-      $('wiz-join-ssid').textContent = n.ssid;
-      $('wiz-join').classList.remove('hidden');
-      $('wiz-join-key').value = '';
+      $(prefix + '-join-ssid').textContent = n.ssid;
+      $(prefix + '-join').classList.remove('hidden');
+      const key = $(prefix + '-join-key');
+      key.value = '';
+      key.placeholder = n.encryption === 'none' ? 'open network, no password' : 'network password';
+      key.disabled = n.encryption === 'none';
+      (n.encryption === 'none' ? $(prefix + '-join-go') : key).focus();
     });
     list.appendChild(b);
   }
-  $('wiz-networks').replaceChildren(list);
-});
+  if (!nets.length) {
+    const none = document.createElement('p');
+    none.className = 'dim small';
+    none.textContent = 'No networks found. Move closer, or scan again.';
+    list.appendChild(none);
+  }
+  $(prefix + '-networks').replaceChildren(list);
+}
+
+async function scan(prefix) {
+  const btn = $(prefix + '-scan');
+  busy(btn, true, 'Scanning…');
+  $(prefix + '-uplink-out').classList.add('hidden');
+  const r = await api('POST', '/api/wifi/scan');
+  busy(btn, false);
+  if (!r.ok) {
+    say(prefix + '-uplink-out', `Scan failed${r.data.error ? `: ${r.data.error}` : ''}. Try again.`);
+    return;
+  }
+  renderNetworks(prefix, r.data.networks || []);
+}
+
+// A newer join (or leaving the panel) abandons an older one's wait.
+let joinGen = 0;
+
+// joinUplink joins the chosen network and waits for an address. It returns
+// true once connected, false if it gave up or was superseded.
+async function joinUplink(prefix) {
+  const gen = ++joinGen;
+  const ssid = $(prefix + '-join-ssid').textContent;
+  const btn = $(prefix + '-join-go');
+  busy(btn, true, 'Joining…');
+  try {
+    const r = await api('POST', '/api/wifi/uplink', { ssid, key: $(prefix + '-join-key').value });
+    if (!r.ok) {
+      say(prefix + '-uplink-out', `Couldn't join “${ssid}”: ${r.data.error || r.status}`);
+      return false;
+    }
+    say(prefix + '-uplink-out', `Joining “${ssid}”…`);
+    for (let i = 0; i < 30; i++) {
+      await new Promise((res) => setTimeout(res, 2000));
+      if (gen !== joinGen) return false;
+      const s = await api('GET', '/api/wifi/status');
+      if (s.ok && s.data.uplinkUp) {
+        say(prefix + '-uplink-out', `Connected to “${ssid}” (${s.data.uplinkIp || 'no address yet'}).`);
+        return true;
+      }
+    }
+    say(prefix + '-uplink-out', `Not connected to “${ssid}” after a minute. Check the password and try again.`);
+    return false;
+  } finally {
+    if (gen === joinGen) busy(btn, false);
+  }
+}
+
+$('wiz-scan').addEventListener('click', () => scan('wiz'));
 
 $('wiz-join-go').addEventListener('click', async () => {
-  const ssid = $('wiz-join-ssid').textContent;
-  const r = await api('POST', '/api/wifi/uplink', { ssid, key: $('wiz-join-key').value });
-  if (!r.ok) { say('wiz-uplink-out', r.data.error || 'join failed'); return; }
-  say('wiz-uplink-out', `joining “${ssid}”…`);
-  for (let i = 0; i < 30; i++) {
-    await new Promise((res) => setTimeout(res, 2000));
-    const s = await api('GET', '/api/wifi/status');
-    if (s.ok && s.data.uplinkUp) {
-      say('wiz-uplink-out', `connected (${s.data.uplinkIp || 'no ip yet'})`);
-      const p = await checkPortal('wiz');
-      if (p.ok && p.data.online) wizardStep(3);
-      return; // if captive, the portal box is showing; recheck advances
-    }
-  }
-  say('wiz-uplink-out', 'still not connected — wrong password, or try again');
+  $('wiz-offline').classList.add('hidden');
+  if (!(await joinUplink('wiz'))) return;
+  await wizardAfterJoin();
 });
+
+// After joining: straight on if online; the portal box if the network wants
+// a sign-in (checkPortal shows it); otherwise say plainly that there's no
+// internet yet rather than sitting on "connected".
+async function wizardAfterJoin() {
+  const p = await checkPortal('wiz');
+  if (p.ok && p.data.online) { wizardStep(3); return; }
+  const portal = p.ok && (p.data.captive || (p.data.pause && p.data.pause.active));
+  $('wiz-offline').classList.toggle('hidden', !!portal);
+}
+
+$('wiz-offline-recheck').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Checking…');
+  await wizardAfterJoin();
+  busy(e.target, false);
+});
+$('wiz-offline-continue').addEventListener('click', () => { joinGen++; wizardStep(3); });
 
 $('wiz-portal-recheck').addEventListener('click', async () => {
   const p = await checkPortal('wiz');
   if (p.ok && p.data.online) wizardStep(3);
 });
 
-$('wiz-skip-uplink').addEventListener('click', () => wizardStep(3));
+$('wiz-skip-uplink').addEventListener('click', () => { joinGen++; wizardStep(3); });
+
+// Dashboard: change the uplink, or edit the travel network.
+function openPanel(id) {
+  for (const x of ['dash-change', 'dash-ap']) $(x).classList.toggle('hidden', x !== id);
+}
+
+$('net-change').addEventListener('click', () => {
+  openPanel('dash-change');
+  $('dash-join').classList.add('hidden');
+  $('dash-uplink-out').classList.add('hidden');
+  scan('dash');
+});
+$('dash-scan').addEventListener('click', () => scan('dash'));
+$('dash-change-cancel').addEventListener('click', () => { joinGen++; openPanel(null); });
+$('dash-join-go').addEventListener('click', async () => {
+  if (!(await joinUplink('dash'))) return;
+  dash.portal = undefined; // a new network: what we knew no longer holds
+  const w = await api('GET', '/api/wifi/status');
+  if (w.ok) renderNetwork(w.data);
+  const p = await checkPortal('dash');
+  dash.portal = p.ok ? p.data : null;
+  renderProtection();
+  openPanel(null);
+});
+
+$('net-edit-ap').addEventListener('click', () => {
+  openPanel('dash-ap');
+  $('dash-ap-ssid').value = (dash.wifi && dash.wifi.apSsid) || '';
+  $('dash-ap-key').value = '';
+  $('dash-ap-out').classList.add('hidden');
+  $('dash-ap-ssid').focus();
+});
+$('dash-ap-cancel').addEventListener('click', () => openPanel(null));
+$('dash-ap-save').addEventListener('click', async (e) => {
+  const ssid = $('dash-ap-ssid').value.trim();
+  const key = $('dash-ap-key').value;
+  const bad = apInputProblem(ssid, key);
+  if (bad) { say('dash-ap-out', bad); return; }
+  busy(e.target, true, 'Saving…');
+  // A device on this Wi-Fi loses the page mid-request; say so up front.
+  say('dash-ap-out', `Saving. If you're on “${(dash.wifi && dash.wifi.apSsid) || 'the travel network'}”, ` +
+    `rejoin as “${ssid}” and reload this page.`);
+  const r = await api('POST', '/api/wifi/ap', { ssid, key });
+  busy(e.target, false);
+  if (!r.ok) { say('dash-ap-out', `Not saved: ${r.data.error || r.status}`); return; }
+  const w = await api('GET', '/api/wifi/status');
+  if (w.ok) renderNetwork(w.data);
+  openPanel(null);
+});
+
+// The same limits the router enforces, checked before the request so a
+// typo doesn't cost a round trip (or, for the AP, a dropped connection).
+function apInputProblem(ssid, key) {
+  const bytes = new TextEncoder().encode(ssid).length;
+  if (bytes < 1 || bytes > 32) return 'The network name must be 1 to 32 characters.';
+  if (key.length < 8 || key.length > 63) return 'The password must be 8 to 63 characters.';
+  return '';
+}
 
 $('wiz-vpn-import').addEventListener('click', async () => {
   const config = $('wiz-vpn-conf').value.trim();
@@ -453,7 +752,7 @@ $('wiz-skip-vpn').addEventListener('click', () => refresh());
 $('lock').addEventListener('click', async () => {
   await api('POST', '/api/logout');
   $('lock').classList.add('hidden');
-  setStatus('locked', 'warn');
+  setStatus('Locked', 'warn');
   show('view-login');
 });
 
@@ -465,6 +764,9 @@ $('killswitch').addEventListener('change', async (e) => {
     e.target.checked = !e.target.checked;
     alert('kill switch change failed');
   }
+  dash.ks = e.target.checked;
+  renderVpn();
+  renderProtection();
 });
 
 $('mac-mode').addEventListener('change', async (e) => {
@@ -477,18 +779,55 @@ $('mac-profile').addEventListener('change', async (e) => {
   if (!r.ok) alert('could not save identity profile');
 });
 
-$('setup-create').addEventListener('click', async () => {
+// passkeyError turns a WebAuthn failure into something a person can act on.
+function passkeyError(e) {
+  switch (e && e.name) {
+    case 'NotAllowedError':
+      return 'The passkey prompt was cancelled or timed out. Try again.';
+    case 'InvalidStateError':
+      return 'This device already has a passkey for this router. Use another device or security key.';
+    case 'NotVerifiedError':
+      return 'That passkey only registered a touch. Use one that checks your fingerprint, face or PIN (on a security key, set a PIN first).';
+    case 'SecurityError':
+      return 'The browser refused passkeys here: it must fully trust this router\'s certificate first.';
+    default:
+      return `Passkey step failed: ${(e && e.message) || e}`;
+  }
+}
+
+function showRecoveryCode(code) {
+  hasRecoveryCode = true;
+  $('recovery-code').textContent = code;
+  show('view-recovery');
+  setStatus('Save your code', 'warn');
+}
+
+// addPasskey registers one more passkey from a live session. If no recovery
+// code exists (one was just spent), the router mints one with it.
+async function addPasskey(btn, label, outId) {
+  busy(btn, true, 'Waiting for passkey…');
   try {
-    const out = await register();
-    if (out.recoveryCode) {
-      $('recovery-code').textContent = out.recoveryCode;
-      show('view-recovery');
-      setStatus('save your code', 'warn');
-    } else {
-      await refresh();
-    }
+    const out = await register(label || deviceLabel());
+    if (out.recoveryCode) { showRecoveryCode(out.recoveryCode); return true; }
+    return true;
   } catch (e) {
-    say('setup-out', `passkey creation failed: ${e.message || e}`);
+    say(outId, passkeyError(e));
+    return false;
+  } finally {
+    busy(btn, false);
+  }
+}
+
+$('setup-create').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  try {
+    const out = await register(deviceLabel());
+    if (out.recoveryCode) showRecoveryCode(out.recoveryCode);
+    else await refresh();
+  } catch (err) {
+    say('setup-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
   }
 });
 
@@ -497,26 +836,186 @@ $('recovery-saved').addEventListener('click', () => {
   refresh();
 });
 
-$('login-passkey').addEventListener('click', async () => {
+$('login-passkey').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
   try {
     await loginPasskey();
+    $('login-out').classList.add('hidden');
     await refresh();
-  } catch (e) {
-    say('login-out', `unlock failed: ${e.message || e}`);
+  } catch (err) {
+    say('login-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
   }
 });
 
-$('login-recovery').addEventListener('click', async () => {
+$('login-recovery').addEventListener('click', async (e) => {
   const code = $('recovery-input').value.trim();
   if (!code) return;
+  busy(e.target, true, 'Checking…');
   const r = await api('POST', '/api/login/recovery', { code });
+  busy(e.target, false);
   if (!r.ok) {
-    say('login-out', 'recovery code rejected (it may already have been used)');
+    say('login-out', 'That recovery code was not accepted. Each code works only once.');
     return;
   }
   $('recovery-input').value = '';
-  await refresh();
+  $('login-out').classList.add('hidden');
+  // The code is spent: get a passkey (and with it the next code) first.
+  hasRecoveryCode = false;
+  $('rekey-label').value = deviceLabel();
+  $('lock').classList.remove('hidden');
+  setStatus('Add a passkey', 'warn');
+  show('view-rekey');
 });
+
+$('rekey-create').addEventListener('click', async (e) => {
+  if (await addPasskey(e.target, $('rekey-label').value.trim(), 'rekey-out')
+      && $('view-rekey').offsetParent) await refresh();
+});
+$('rekey-later').addEventListener('click', () => refresh());
+
+$('banner-add-passkey').addEventListener('click', (e) =>
+  addPasskey(e.target, deviceLabel(), 'pk-out'));
+
+$('pk-add').addEventListener('click', async (e) => {
+  if (await addPasskey(e.target, $('pk-label').value.trim(), 'pk-out')) {
+    $('pk-label').value = '';
+    if (!$('view-dash').classList.contains('hidden')) {
+      say('pk-out', 'Passkey added.');
+      refreshPasskeys();
+      refreshNotice();
+    }
+  }
+});
+
+async function refreshPasskeys() {
+  const r = await api('GET', '/api/passkeys');
+  $('recovery-state').textContent = hasRecoveryCode
+    ? 'Set. It works once, for when every passkey is lost. Regenerating replaces it.'
+    : 'None: the last one was used. Regenerate one, or add a passkey to get one.';
+  if (!r.ok) return;
+  const keys = r.data.passkeys || [];
+  $('pk-list').replaceChildren(...keys.map((k, i) => {
+    const li = document.createElement('li');
+    const info = document.createElement('div');
+    const name = document.createElement('span');
+    name.className = 'pk-name';
+    name.textContent = k.label || `Passkey ${i + 1}`;
+    const when = document.createElement('span');
+    when.className = 'dim small';
+    when.textContent = k.added
+      ? `Added ${new Date(k.added).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`
+      : 'Added before passkeys had names';
+    info.append(name, when);
+    const rm = document.createElement('button');
+    rm.className = 'ghost small';
+    rm.textContent = 'Remove';
+    if (keys.length === 1) {
+      rm.disabled = true;
+      rm.title = 'Your only passkey. Add another before removing this one.';
+    }
+    rm.addEventListener('click', () => removePasskey(k, name.textContent, rm));
+    li.append(info, rm);
+    return li;
+  }));
+}
+
+// Two clicks (the second within a few seconds), then a passkey touch: the
+// touch prompt can't say which passkey is going, so the button does.
+async function removePasskey(k, label, btn) {
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    btn.textContent = `Remove “${label}”?`;
+    btn.classList.add('danger');
+    setTimeout(() => {
+      if (btn.dataset.armed === '1' && !btn.disabled) {
+        btn.dataset.armed = '';
+        btn.textContent = 'Remove';
+        btn.classList.remove('danger');
+      }
+    }, 6000);
+    return;
+  }
+  busy(btn, true, 'Removing…');
+  try {
+    const r = await withConfirm('POST', '/api/passkeys/remove', { id: k.id });
+    if (!r.ok) { say('pk-out', `Not removed: ${r.data.error || r.status}`); busy(btn, false); return; }
+  } catch (e) {
+    say('pk-out', passkeyError(e));
+    busy(btn, false);
+    return;
+  }
+  say('pk-out', `Removed “${label}”. Anyone signed in with it has been signed out.`);
+  refreshPasskeys();
+  refreshNotice();
+}
+
+// --- the recovery notice ---
+//
+// After the recovery code is used, the owner is told at their next unlock.
+// Only a passkey they had before then can answer; "Not me" removes every
+// passkey added since and replaces the recovery code.
+
+const shortDate = (t) => new Date(t).toLocaleString(undefined,
+  { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const quoteList = (xs) => xs.map((x) => `“${x}”`).join(', ');
+let noticeBefore = [];
+
+async function refreshNotice() {
+  const epoch = viewEpoch;
+  const r = await api('GET', '/api/security/notice', null, { background: true });
+  if (epoch !== viewEpoch || !r.ok) return;
+  const n = r.data.notice;
+  const card = $('dash-security-notice');
+  card.classList.toggle('hidden', !n);
+  if (!n) return;
+  const added = (n.added || []).map((k, i) => k.label || `Passkey ${i + 1}`);
+  const before = noticeBefore = n.confirmWith || [];
+  if (n.yours) {
+    $('sn-title').textContent = 'You signed in with your recovery code';
+    $('sn-text').textContent = 'If you lost a passkey, remove it under Sign-in below, so whoever finds it cannot use it.';
+    $('sn-hint').textContent = `Passkeys from before: ${quoteList(before)}.`;
+    $('sn-actions').classList.add('hidden');
+    return;
+  }
+  $('sn-title').textContent = 'Your recovery code was used';
+  $('sn-text').textContent = `On ${shortDate(n.recoveryUsedAt)}, someone signed in with the recovery code` +
+    (added.length ? ` and added ${added.length === 1 ? 'the passkey' : 'the passkeys'} ${quoteList(added)}.` : '.') +
+    ' If that wasn\'t you, choose Not me: it removes ' +
+    (added.length ? (added.length === 1 ? 'that passkey' : 'those passkeys') + ', ' : '') +
+    'signs everyone else out and gives you a new recovery code.';
+  $('sn-hint').textContent = `To answer, use a passkey you had before then: ${quoteList(before)}. ` +
+    'Lost those too? Remove them under Sign-in and this notice goes away.';
+  $('sn-actions').classList.remove('hidden');
+}
+
+async function answerNotice(btn, path) {
+  busy(btn, true, 'Waiting for passkey…');
+  try {
+    const r = await withConfirm('POST', path);
+    if (r.status === 428) {
+      say('sn-out', 'That passkey was added after the recovery code was used, so it cannot answer. Use one you had before.');
+      return;
+    }
+    if (!r.ok) { say('sn-out', `Not done: ${r.data.error || r.status}`); return; }
+    $('sn-out').classList.add('hidden');
+    if (r.data.recoveryCode) {
+      showRecoveryCode(r.data.recoveryCode);
+      return;
+    }
+    refreshNotice();
+  } catch (e) {
+    say('sn-out', e && e.name === 'NotAllowedError'
+      ? `Cancelled, or none of ${quoteList(noticeBefore)} is on this device.`
+      : passkeyError(e));
+  } finally {
+    busy(btn, false);
+  }
+}
+
+$('sn-ack').addEventListener('click', (e) => answerNotice(e.target, '/api/security/notice/ack'));
+$('sn-reject').addEventListener('click', (e) => answerNotice(e.target, '/api/security/notice/reject'));
 
 // --- maintenance (§5 item 7) ---
 
@@ -528,15 +1027,23 @@ async function refreshMaint() {
     `${b.model || 'unknown device'} · OpenWrt ${b.release || '?'} (${b.target || '?'})`;
 }
 
-$('regen-recovery').addEventListener('click', async () => {
+$('regen-recovery').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  $('regen-note').classList.add('hidden');
   try {
     const r = await withStepUp('POST', '/api/recovery/regenerate');
-    if (!r.ok) { say('regen-out', `failed (${r.status})`); return; }
-    say('regen-out',
-      `${r.data.recoveryCode}\n\nWrite this down now — it replaces the old ` +
-      `code, is shown only once, and works once.`);
-  } catch (e) {
-    say('regen-out', `passkey confirmation failed: ${e.message || e}`);
+    if (!r.ok) { say('regen-note', `Not regenerated (${r.status}).`); return; }
+    say('regen-out', r.data.recoveryCode);
+    $('regen-note').textContent = 'Write this down now. It replaces the old code, ' +
+      'is shown only once, and works once.';
+    $('regen-note').classList.remove('hidden');
+    hasRecoveryCode = true;
+    renderProtection();
+    refreshPasskeys();
+  } catch (err) {
+    say('regen-note', passkeyError(err));
+  } finally {
+    busy(e.target, false);
   }
 });
 
@@ -611,29 +1118,27 @@ async function pollVpnStatus(wantUp, tries = 10) {
   for (let i = 0; i < tries; i++) {
     const v = await api('GET', '/api/vpn/status');
     if (v.ok && v.data.up === wantUp) {
-      $('vpn-status').textContent = wantUp ? (v.data.detail || 'connected') : 'disconnected';
+      dash.vpnUp = wantUp;
+      renderVpn(v);
+      renderProtection();
       return;
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
   $('vpn-status').textContent = wantUp
-    ? 'still connecting… (check again shortly)'
-    : 'still disconnecting…';
+    ? 'Still connecting. Check again shortly.'
+    : 'Still disconnecting…';
 }
 
-$('vpn-up').addEventListener('click', async () => {
-  const r = await api('POST', '/api/vpn/up');
-  if (!r.ok) { $('vpn-status').textContent = `error ${r.status}`; return; }
-  $('vpn-status').textContent = 'connecting…';
-  await pollVpnStatus(true);
-});
-
-$('vpn-down').addEventListener('click', async () => {
-  const r = await api('POST', '/api/vpn/down');
-  if (!r.ok) { $('vpn-status').textContent = `error ${r.status}`; return; }
-  $('vpn-status').textContent = 'disconnecting…';
-  await pollVpnStatus(false);
-});
+for (const [id, wantUp] of [['vpn-up', true], ['vpn-down', false]]) {
+  $(id).addEventListener('click', async (e) => {
+    busy(e.target, true, wantUp ? 'Connecting…' : 'Disconnecting…');
+    const r = await api('POST', wantUp ? '/api/vpn/up' : '/api/vpn/down');
+    if (r.ok) await pollVpnStatus(wantUp);
+    else $('vpn-status').textContent = `${wantUp ? 'Connect' : 'Disconnect'} failed: ${r.data.error || r.data.raw || r.status}`;
+    busy(e.target, false);
+  });
+}
 
 $('vpn-import').addEventListener('click', async () => {
   const config = $('vpn-conf').value.trim();
@@ -657,4 +1162,134 @@ $('roll-mac').addEventListener('click', async () => {
     : `uplink MAC → ${id.mac}`;
 });
 
-refresh();
+// --- pairing: "Add a phone or another device" ---
+//
+// This device (signed in) shows a one-time link as a QR code; the other
+// device opens it, creates a passkey, and is signed in. The token is in
+// the URL fragment, which never reaches the server's request line.
+
+let pairTimer = null;
+let pairPoll = null;
+let pairUntil = 0;
+
+function stopPairing() {
+  clearInterval(pairTimer);
+  clearInterval(pairPoll);
+  pairTimer = pairPoll = null;
+}
+
+function pairEnded(msg) {
+  stopPairing();
+  $('pair-qr').classList.add('spent');
+  $('pair-timer').textContent = msg;
+  $('pair-cancel').textContent = 'Close';
+}
+
+function watchPairing() {
+  stopPairing();
+  const epoch = viewEpoch;
+  const tick = () => {
+    const left = Math.max(0, Math.round((pairUntil - Date.now()) / 1000));
+    $('pair-timer').textContent = 'Waiting for the other device · the link expires in ' +
+      `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  };
+  tick();
+  pairTimer = setInterval(tick, 1000);
+  pairPoll = setInterval(async () => {
+    if (epoch !== viewEpoch) { // locked or signed out meanwhile
+      stopPairing();
+      $('pair-panel').classList.add('hidden');
+      return;
+    }
+    const r = await api('GET', '/api/pair/status', null, { background: true }).catch(() => null);
+    if (!r || !r.ok || epoch !== viewEpoch) return;
+    if (r.data.state === 'added') {
+      pairEnded(`Added “${r.data.label || 'the new device'}”. It is signed in and can unlock on its own.`);
+      refreshPasskeys();
+      refreshNotice();
+    } else if (r.data.state === 'none') {
+      pairEnded('The link expired. Start again if you still need it.');
+    } else {
+      pairUntil = Date.now() + r.data.expiresIn * 1000;
+    }
+  }, 3000);
+}
+
+$('pk-pair').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  try {
+    const r = await withConfirm('POST', '/api/pair/start');
+    if (!r.ok) { say('pk-out', `Could not start: ${r.data.error || r.status}`); return; }
+    $('pk-out').classList.add('hidden');
+    // The router's own SVG, drawn from its own link: no outside markup.
+    $('pair-qr').innerHTML = r.data.qrSvg;
+    $('pair-qr').classList.remove('spent');
+    $('pair-link').textContent = r.data.url;
+    $('pair-ssid').textContent = (dash.wifi && dash.wifi.apSsid) || 'MistUI\'s';
+    $('pair-cancel').textContent = 'Cancel';
+    pairUntil = Date.now() + r.data.expiresIn * 1000;
+    $('pair-panel').classList.remove('hidden');
+    $('pair-panel').scrollIntoView({ block: 'nearest' });
+    watchPairing();
+  } catch (err) {
+    say('pk-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
+  }
+});
+
+$('pair-cancel').addEventListener('click', async () => {
+  const open = pairPoll !== null;
+  stopPairing();
+  $('pair-panel').classList.add('hidden');
+  $('pair-qr').replaceChildren();
+  if (open) await api('POST', '/api/pair/cancel');
+});
+
+// The other side: this page was opened from a pairing link.
+let pairLinkToken = '';
+
+function takePairToken() {
+  const m = location.hash.match(/^#pair=([A-Za-z0-9_-]+)$/);
+  if (!m) return '';
+  // Out of the address bar and history: the link works once anyway, but
+  // it shouldn't linger where it can be copied or synced.
+  history.replaceState(null, '', location.pathname + location.search);
+  return m[1];
+}
+
+const pairGone = 'This link has expired or was already used. Start a new one on the other device.';
+
+$('pair-create').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Waiting for passkey…');
+  try {
+    const begin = await api('POST', '/api/pair/begin', { token: pairLinkToken });
+    if (begin.status === 410) { say('pair-dev-out', pairGone); return; }
+    if (!begin.ok) throw new Error(`begin: ${begin.status}`);
+    const cred = await createCredential(begin.data);
+    const finish = await api('POST', '/api/pair/finish', {
+      token: pairLinkToken,
+      clientDataJSON: b64(cred.response.clientDataJSON),
+      attestationObject: b64(cred.response.attestationObject),
+      label: $('pair-label').value.trim() || deviceLabel(),
+    });
+    if (finish.status === 410) { say('pair-dev-out', pairGone); return; }
+    if (!finish.ok) throw new Error(`finish: ${finish.status}`);
+    pairLinkToken = '';
+    viewEpoch++; // signed in now
+    await refresh();
+  } catch (err) {
+    say('pair-dev-out', passkeyError(err));
+  } finally {
+    busy(e.target, false);
+  }
+});
+
+pairLinkToken = takePairToken();
+if (pairLinkToken) {
+  $('pair-label').value = deviceLabel();
+  setStatus('Add this device', 'warn');
+  show('view-pair');
+} else {
+  refresh();
+}

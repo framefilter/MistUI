@@ -135,8 +135,9 @@ func (w WiFi) JoinUplink(ctx context.Context, ssid, key string, ident *Identity)
 	return w.runAll(ctx, cmds)
 }
 
-// Scan lists visible networks via the first up wireless device. The radio
-// must be enabled (SetAP) first; we scan from the AP interface. Radio
+// Scan lists visible networks via radio0: from the uplink's station
+// interface once there is one, else the AP interface. The radio must be
+// enabled (SetAP) first. Radio
 // bring-up after `wifi reload` is asynchronous, so wait for it briefly
 // instead of failing a scan clicked right after AP creation.
 func (w WiFi) Scan(ctx context.Context) ([]Network, error) {
@@ -259,6 +260,9 @@ func (w WiFi) upDevice(ctx context.Context) (string, error) {
 		Up         bool `json:"up"`
 		Interfaces []struct {
 			Ifname string `json:"ifname"`
+			Config struct {
+				Mode string `json:"mode"`
+			} `json:"config"`
 		} `json:"interfaces"`
 	}
 	if err := json.Unmarshal([]byte(out), &radios); err != nil {
@@ -267,11 +271,25 @@ func (w WiFi) upDevice(ctx context.Context) (string, error) {
 	// SetAP and JoinUplink always use radio0, so scan from it. Go map
 	// order is random: on a multi-radio device, taking "any up radio"
 	// would scan from a different radio than the one that joins.
+	// Once the uplink exists, scan from its station interface: a scan on
+	// the AP interface while a station shares the radio hangs until killed
+	// (seen on mac80211_hwsim and OpenWrt 25.12), which made changing
+	// networks after setup impossible.
 	if r, ok := radios["radio0"]; ok && r.Up {
+		first := ""
 		for _, i := range r.Interfaces {
-			if i.Ifname != "" {
+			if i.Ifname == "" {
+				continue
+			}
+			if i.Config.Mode == "sta" {
 				return i.Ifname, nil
 			}
+			if first == "" {
+				first = i.Ifname
+			}
+		}
+		if first != "" {
+			return first, nil
 		}
 	}
 	return "", fmt.Errorf("no wireless interface is up — set the travel Wi-Fi first")

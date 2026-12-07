@@ -34,6 +34,7 @@ type fakeAuthenticator struct {
 	credID []byte
 	rp     string
 	origin string
+	noUV   bool // a bare touch: user present, not verified
 }
 
 func newFakeAuthenticator(t *testing.T) *fakeAuthenticator {
@@ -55,7 +56,10 @@ func (f *fakeAuthenticator) clientData(ceremony, challenge string) []byte {
 func (f *fakeAuthenticator) authData(withCred bool) []byte {
 	h := sha256.Sum256([]byte(f.rp))
 	ad := append([]byte{}, h[:]...)
-	flags := byte(0x01) // UP
+	flags := byte(0x05) // UP | UV
+	if f.noUV {
+		flags = 0x01
+	}
 	if withCred {
 		flags |= 0x40 // AT
 	}
@@ -180,23 +184,37 @@ func loginPasskey(t *testing.T, c *http.Client, base string, f *fakeAuthenticato
 }
 
 // stepUp runs the step-up ceremony for the client's current session.
+// stepUp confirms for one destructive action.
 func stepUp(t *testing.T, c *http.Client, base string, f *fakeAuthenticator) {
 	t.Helper()
-	code, begin := post(t, c, base+"/api/stepup/begin", nil)
+	if code, body := stepUpFor(t, c, base, f, ""); code != http.StatusOK {
+		t.Fatalf("stepup/finish: %d %v", code, body)
+	}
+}
+
+// confirm opens the window for managing passkeys.
+func confirm(t *testing.T, c *http.Client, base string, f *fakeAuthenticator) {
+	t.Helper()
+	if code, body := stepUpFor(t, c, base, f, "manage"); code != http.StatusOK {
+		t.Fatalf("stepup/finish (manage): %d %v", code, body)
+	}
+}
+
+func stepUpFor(t *testing.T, c *http.Client, base string, f *fakeAuthenticator, purpose string) (int, map[string]any) {
+	t.Helper()
+	code, begin := post(t, c, base+"/api/stepup/begin", map[string]string{"purpose": purpose})
 	if code != http.StatusOK {
-		t.Fatalf("stepup/begin: %d", code)
+		t.Fatalf("stepup/begin: %d %v", code, begin)
 	}
 	cd := f.clientData("webauthn.get", begin["challenge"].(string))
 	ad := f.authData(false)
-	code, body := post(t, c, base+"/api/stepup/finish", map[string]string{
+	return post(t, c, base+"/api/stepup/finish", map[string]string{
 		"credentialId":      base64.RawURLEncoding.EncodeToString(f.credID),
 		"authenticatorData": base64.StdEncoding.EncodeToString(ad),
 		"clientDataJSON":    base64.StdEncoding.EncodeToString(cd),
 		"signature":         base64.StdEncoding.EncodeToString(f.sign(ad, cd)),
+		"purpose":           purpose,
 	})
-	if code != http.StatusOK {
-		t.Fatalf("stepup/finish: %d %v", code, body)
-	}
 }
 
 // --- tests ---
