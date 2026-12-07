@@ -55,6 +55,7 @@ internal/httpapi/     HTTP API + embedded SPA mount
 web/                  the SPA (vanilla, embedded via go:embed)
 package/mistui/       OpenWRT package (Makefile, procd init, uci-defaults)
 scripts/dev-deploy.sh build for a target + deploy to a live router
+scripts/build-image.sh flashable image with MistUI baked in (Image Builder)
 scripts/dev-vm.sh     a disposable OpenWRT VM (QEMU) to run MistUI without a router
 scripts/vm/           VM helpers: serial-console shell, feed proxy, UI smoke test
 scripts/check-bootloader.py  read-only check of a router's U-Boot + its env
@@ -97,6 +98,14 @@ Then:
 ```sh
 ./scripts/dev-deploy.sh                       # build mipsle binary
 ROUTER=192.168.1.1 ./scripts/dev-deploy.sh    # build + scp + restart
+```
+
+To test what users actually get — MistUI baked into a flashable image, no
+LuCI — build one with the official Image Builder (downloaded and
+signature-checked on first run) and flash it with `sysupgrade -n`:
+
+```sh
+./scripts/build-image.sh   # -> ~/mistui-ib/out/*-squashfs-sysupgrade.bin
 ```
 
 ## Docs
