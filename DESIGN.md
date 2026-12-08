@@ -208,6 +208,16 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   - **Never send HSTS.** A browser remembering HSTS for `mist.lan` refuses
     both the click-through and the HTTP trust page after a reset, leaving
     the owner no way in from that browser. A test enforces it.
+  - **What to tell people to type** (open). `.lan` is not a real
+    top-level domain, so Chrome may treat a bare `mist.lan` typed in the
+    address bar as a search; `mist.lan/` (trailing slash) or
+    `http://mist.lan` is always taken as an address. The router's IP
+    (`192.168.1.1`) always works and redirects to the trust page under
+    the right name, so it is the safest thing to print on a card or in a
+    first-run guide. Worth weighing before any onboarding is written:
+    an RP name under `home.arpa` (RFC 8375, a real special-use domain
+    browsers treat as an address) — longer to type, and a change of RP ID
+    invalidates every existing passkey.
 - Ceremony hygiene: server-issued single-use challenges (2-min TTL,
   in-memory), and clientDataJSON origin + type checks and the
   authenticator-data RP-hash/user-present checks on every ceremony.
