@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -265,5 +267,51 @@ func TestForwarderRunStopsWhileWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run kept going after cancel")
+	}
+}
+
+// A burst of queries before the upstream connection exists must share one
+// connection, not race a handshake each: on the router's slow CPU the race
+// made every query in a burst time out (see newTransport).
+func TestForwarderBurstSharesOneConnection(t *testing.T) {
+	ts := httptest.NewUnstartedServer(dohEcho(t))
+	ts.EnableHTTP2 = true
+	var conns atomic.Int32
+	ts.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, ts.Listener.Addr().String())
+	}
+	tr := newTransport(dial)
+	tr.TLSClientConfig = ts.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	f := NewForwarder("127.0.0.1:0")
+	f.url = ts.URL
+	f.client = &http.Client{Timeout: exchangeTTL, Transport: tr}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := f.exchange(context.Background(), sampleQuery); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if n := conns.Load(); n != 1 {
+		t.Fatalf("a burst of 16 queries opened %d upstream connections, want 1", n)
 	}
 }
