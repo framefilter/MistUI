@@ -1,0 +1,38 @@
+#!/bin/sh
+# MistUI's serial console (DESIGN.md §6): restart or factory reset, nothing
+# else. Stock OpenWRT logs anyone on the serial port in as root without a
+# password, which reads or changes everything MistUI protects. Holding the
+# router already allows both of these (the reset button does the same),
+# so they need no passkey; nothing here shows or changes anything else.
+#
+# init runs this on the console (/etc/inittab) and starts it again if it
+# exits, so there is no shell to fall back to.
+
+trap '' INT QUIT TSTP
+
+while :; do
+	printf '\nMistUI serial console. This console can only:\n'
+	printf '  reboot   restart the router\n'
+	printf '  reset    factory reset: erase all settings, passkeys and keys\n'
+	printf '> '
+	read -r cmd || { sleep 5; continue; }
+	case "$cmd" in
+	reboot)
+		reboot
+		sleep 60
+		;;
+	reset)
+		printf 'This erases everything on the router. Type ERASE to confirm: '
+		read -r confirm || continue
+		if [ "$confirm" = ERASE ]; then
+			echo 'Factory reset; the router restarts when done.'
+			factoryreset -y && reboot
+			sleep 60
+		else
+			echo 'Not erased.'
+		fi
+		;;
+	'') ;;
+	*) echo 'Only "reboot" or "reset".' ;;
+	esac
+done

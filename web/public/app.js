@@ -1084,6 +1084,39 @@ async function refreshMaint() {
   const b = r.data.board || {};
   $('maint-board').textContent =
     `${b.model || 'unknown device'} · OpenWrt ${b.release || '?'} (${b.target || '?'})`;
+  renderBootloader(r.data.bootloader);
+}
+
+// The router's own check of its bootloader (DESIGN.md §6). It reads the
+// flash through the running system, so it spots a swapped or altered
+// bootloader, not one built to hide from it.
+function renderBootloader(bl) {
+  const el = $('maint-boot');
+  if (!bl) { el.classList.add('hidden'); return; }
+  let text;
+  let warn = true;
+  switch (bl.kind) {
+    case 'mistui':
+      text = `Bootloader: ${bl.name}, checked. Its serial console takes no commands.`;
+      warn = false;
+      break;
+    case 'vendor':
+      text = `Bootloader: ${bl.name}. Anyone holding the router can use its serial `
+        + 'console or recovery page to read the flash or put other firmware on it.';
+      break;
+    case 'unknown':
+      text = 'Bootloader: not one MistUI recognises. It may have been replaced. '
+        + `Fingerprint ${bl.sha256.slice(0, 16)}…`;
+      break;
+    default:
+      text = `Bootloader: could not be checked${bl.error ? ` (${bl.error})` : ''}.`;
+  }
+  if (bl.envWritten) text += ' Its settings area has been written, which can change what it starts.';
+  el.textContent = text;
+  el.title = bl.sha256 ? `sha256 ${bl.sha256}` : '';
+  el.classList.toggle('warn-text', warn);
+  el.classList.toggle('dim', !warn);
+  el.classList.remove('hidden');
 }
 
 // --- SSH (§4.1): off by default, key-only, on from here only ---
