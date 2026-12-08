@@ -199,6 +199,11 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   work. Instead the device mints its own CA at first boot
   (`internal/certgen`), **name-constrained to `mist.lan`** so trusting it
   grants no authority over any other site, and serves it at `/ca.pem`.
+  The constraint has to close every name type: one left unconstrained is
+  unconstrained (RFC 5280), so all IP addresses are excluded, the CA is
+  limited to TLS server certificates (EKU) and may not sign CAs. A stored
+  CA that lacks any of that, or whose key isn't its own, is replaced at
+  startup rather than served as the one to install.
   The user installs that CA once per client device; the TLS leaf is signed
   by it and auto-renewed. A keep-settings firmware update keeps it (keep.d);
   a factory reset or `sysupgrade -n` mints a new one, so every browser has
