@@ -46,6 +46,22 @@ if ! uci -q get firewall.mistui_trust >/dev/null; then
 	EOF
 fi
 
+# SSH is off until the owner turns it on from MistUI, and then key-only on
+# the LAN (DESIGN.md §4.1). OpenWRT ships dropbear on with password logins
+# and an empty root password: a root shell for anyone on the LAN or the
+# travel Wi-Fi. Applied once (the marker), so a later keep-settings update
+# doesn't undo an owner's choice; this runs before dropbear starts at boot.
+if [ "$(uci -q get dropbear.main.mistui)" != "1" ]; then
+	uci -q batch <<-EOF
+		set dropbear.main.enable='0'
+		set dropbear.main.PasswordAuth='off'
+		set dropbear.main.RootPasswordAuth='off'
+		set dropbear.main.Interface='lan'
+		set dropbear.main.mistui='1'
+		commit dropbear
+	EOF
+fi
+
 # Enable and start the daemon; it serves TLS itself on :443.
 /etc/init.d/mistd enable
 /etc/init.d/mistd start

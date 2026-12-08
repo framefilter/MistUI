@@ -16,6 +16,7 @@ import (
 	"github.com/framefilter/mistui/internal/dns"
 	"github.com/framefilter/mistui/internal/maint"
 	"github.com/framefilter/mistui/internal/netcfg"
+	"github.com/framefilter/mistui/internal/sshd"
 	"github.com/framefilter/mistui/internal/store"
 	"github.com/framefilter/mistui/internal/vpn"
 )
@@ -29,6 +30,7 @@ type Server struct {
 	wifi    netcfg.WiFi
 	dns     *dns.Service
 	maint   *maint.Service
+	ssh     *sshd.Service
 	wgIface string
 	rpID    string // WebAuthn RP ID — the hostname users reach us at
 	origins []string
@@ -53,7 +55,7 @@ type Server struct {
 // the exact browser origins allowed to run ceremonies.
 func New(st *store.Store, conn vpn.Connector, wifi netcfg.WiFi, dnsSvc *dns.Service, maintSvc *maint.Service, rpID string, origins []string) *Server {
 	s := &Server{
-		store: st, vpn: conn, wifi: wifi, dns: dnsSvc, maint: maintSvc, wgIface: vpn.Iface,
+		store: st, vpn: conn, wifi: wifi, dns: dnsSvc, maint: maintSvc, ssh: sshd.NewService(), wgIface: vpn.Iface,
 		rpID: rpID, origins: origins,
 		chals:      newTTLSet(challengeTTL),
 		stepUps:    newTTLSet(stepUpTTL),
@@ -117,6 +119,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/maintenance/firmware", s.requireSession(s.maintFirmwareUpload))
 	m.HandleFunc("POST /api/maintenance/firmware/flash", s.requireSession(s.requireStepUp(s.maintFirmwareFlash)))
 	m.HandleFunc("POST /api/maintenance/factory-reset", s.requireSession(s.requireStepUp(s.maintFactoryReset)))
+	m.HandleFunc("GET /api/ssh", s.requireSession(s.sshGet))
+	m.HandleFunc("POST /api/ssh/enable", s.requireSession(s.requireStepUp(s.sshEnable)))
+	m.HandleFunc("POST /api/ssh/disable", s.requireSession(s.sshDisable))
 	s.api = m
 }
 

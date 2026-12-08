@@ -454,6 +454,25 @@
         <pre id="reset-out" class="out dim hidden"></pre>
         </div>
         </div>
+
+        <details id="ssh">
+          <summary>SSH access (advanced)</summary>
+          <p class="dim small">Off unless you turn it on. When on, the router
+          accepts SSH only from its own network, only with a key listed here,
+          never a password — and SSH is root: anyone holding one of these keys
+          can change anything. Paste public keys (the <code>.pub</code> file),
+          one per line.</p>
+          <p id="ssh-state" class="small">—</p>
+          <ul id="ssh-keys" class="ssh-keys"></ul>
+          <p id="ssh-types" class="dim small"></p>
+          <textarea id="ssh-keys-in" rows="3" spellcheck="false"
+            placeholder="ssh-ed25519 AAAA… you@laptop"></textarea>
+          <div class="row">
+            <button id="ssh-enable">Turn on SSH (touch required)</button>
+            <button id="ssh-disable" class="ghost hidden">Turn off SSH</button>
+          </div>
+          <pre id="ssh-out" class="out dim hidden"></pre>
+        </details>
       </section>
     </div>
 

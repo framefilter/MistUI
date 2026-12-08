@@ -1086,6 +1086,82 @@ async function refreshMaint() {
     `${b.model || 'unknown device'} · OpenWrt ${b.release || '?'} (${b.target || '?'})`;
 }
 
+// --- SSH (§4.1): off by default, key-only, on from here only ---
+
+function renderSSH(st) {
+  const keys = st.keys || [];
+  $('ssh-state').textContent = st.enabled
+    ? `On — ${keys.length} key${keys.length === 1 ? '' : 's'}, from this network only.`
+    : 'Off.';
+  $('ssh-keys').replaceChildren(...keys.map((k) => {
+    const li = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = k.comment || k.type;
+    const fp = document.createElement('code');
+    fp.textContent = k.fingerprint;
+    li.append(name, ' ', fp);
+    if (k.unusable) {
+      const bad = document.createElement('span');
+      bad.className = 'warn-text';
+      bad.textContent = ` — this router can't use ${k.type} keys; it will never let this one in`;
+      li.append(bad);
+    }
+    return li;
+  }));
+  // The box holds the whole list: saving replaces it, so an added key
+  // never silently drops the others.
+  $('ssh-keys-in').value = keys.map((k) => k.line).join('\n');
+  const types = st.keyTypes || [];
+  const rsaOnly = types.length === 1 && types[0] === 'ssh-rsa';
+  $('ssh-types').textContent = rsaOnly
+    ? 'This router takes RSA keys only. Make one with: ssh-keygen -t rsa -b 3072'
+    : `Key types this router takes: ${types.join(', ')}.`;
+  $('ssh-keys-in').placeholder = rsaOnly ? 'ssh-rsa AAAA… you@laptop' : 'ssh-ed25519 AAAA… you@laptop';
+  $('ssh-enable').textContent = st.enabled ? 'Save keys (touch required)' : 'Turn on SSH (touch required)';
+  $('ssh-disable').classList.toggle('hidden', !st.enabled);
+}
+
+async function refreshSSH() {
+  const r = await api('GET', '/api/ssh');
+  if (r.ok) renderSSH(r.data);
+}
+
+$('ssh').addEventListener('toggle', () => { if ($('ssh').open) refreshSSH(); });
+
+$('ssh-enable').addEventListener('click', async (e) => {
+  const keys = $('ssh-keys-in').value;
+  if (!keys.trim()) { say('ssh-out', 'Paste at least one public key first.'); return; }
+  busy(e.target, true, 'Waiting for passkey…');
+  let r;
+  try {
+    r = await withStepUp('POST', '/api/ssh/enable', { keys });
+  } catch (err) {
+    say('ssh-out', `passkey confirmation failed: ${err.message || err}`);
+    return;
+  } finally {
+    busy(e.target, false); // before renderSSH, which relabels the button
+  }
+  if (!r.ok) {
+    say('ssh-out', (r.data && r.data.error) || `Not changed (${r.status}).`);
+    return;
+  }
+  $('ssh-out').classList.add('hidden');
+  renderSSH(r.data);
+});
+
+$('ssh-disable').addEventListener('click', async (e) => {
+  busy(e.target, true, 'Turning off…');
+  let r;
+  try {
+    r = await api('POST', '/api/ssh/disable');
+  } finally {
+    busy(e.target, false);
+  }
+  if (!r.ok) { say('ssh-out', `Not changed (${r.status}).`); return; }
+  $('ssh-out').classList.add('hidden');
+  renderSSH(r.data);
+});
+
 $('regen-recovery').addEventListener('click', async (e) => {
   busy(e.target, true, 'Waiting for passkey…');
   $('regen-note').classList.add('hidden');

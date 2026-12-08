@@ -185,6 +185,10 @@ deploy() {
 	# machine's uid, and /etc, /lib and the init script end up user-owned.
 	(cd "$ROOT/package/mistui/files" && tar --owner=0 --group=0 --numeric-owner -cf - .) |
 		"${SSH[@]}" 'tar xf - -C / && sh /etc/uci-defaults/99-mistui && rm -f /etc/uci-defaults/99-mistui'
+	# The product turns SSH off (99-mistui); this is a dev VM, and every
+	# step here runs over SSH. Keep it on, key-only, as an owner turning it
+	# on from MistUI would — the VM's key is already authorized.
+	"${SSH[@]}" 'uci set dropbear.main.enable=1 && uci commit dropbear'
 	# dnsmasq restarts after the config change; give it time to come back.
 	"${SSH[@]}" 'for i in $(seq 20); do pgrep mistd >/dev/null && pgrep dnsmasq >/dev/null && exit 0; sleep 1; done; exit 1' ||
 		{ echo "!! mistd or dnsmasq not running; see: scripts/dev-vm.sh ssh logread" >&2; exit 1; }

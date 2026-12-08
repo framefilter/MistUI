@@ -118,6 +118,10 @@ Then:
 ROUTER=192.168.1.1 ./scripts/dev-deploy.sh    # build + scp + restart
 ```
 
+Deploying needs SSH. A MistUI image turns it off; turn it on in the UI
+(Maintenance → SSH access, with your public key). The Mango's dropbear
+takes RSA keys only: `ssh-keygen -t rsa -b 3072`.
+
 To test what users actually get — MistUI baked into a flashable image, no
 LuCI — build one with the official Image Builder (downloaded and
 signature-checked on first run) and flash it with `sysupgrade -n`:
