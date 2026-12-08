@@ -1,0 +1,14 @@
+# MistUI: no failsafe mode (DESIGN.md §6, serial console).
+#
+# OpenWRT's failsafe is entered by holding the reset button or pressing
+# "f" on the serial console while the router boots. It gives a root shell
+# on the serial port and a password-free one on the LAN port, and from
+# there `mount_root` opens every setting, passkey and key: a way past the
+# passkey for anyone holding the router. Factory reset (hold the button 5
+# s once booted, or the serial console's "reset") is the way back in; a
+# broken firmware is reflashed from the bootloader's recovery mode.
+#
+# Sourced from the read-only root after 00_preinit.conf and before
+# anything reads these.
+pi_preinit_no_failsafe="y"
+pi_preinit_no_failsafe_netmsg="y"

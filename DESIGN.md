@@ -467,8 +467,9 @@ while one is authorized.
     recovery page needs a per-page one-time token plus an Origin check
     (closes cross-site flashing) and bounded buffers. Also:
     permanent SPI-NOR write-protect of the bootloader region
-    (irreversible, chip-dependent); a mistd tripwire hashing `mtd0`/
-    `mtd1` at boot; encrypting secrets at rest. Hard limit: MT7628 has
+    (irreversible, chip-dependent; see *Physical access* below for the
+    reversible lock-down chosen instead); a mistd check of `mtd0`/`mtd1`
+    (done, below); encrypting secrets at rest. Hard limit: MT7628 has
     no hardware root of trust, so an SPI clip always wins — the goal is
     raising the bar from "hold a button" to "open the case with tools"
     and making it evident.
@@ -509,70 +510,70 @@ while one is authorized.
     bootloader write; first use is a verified full-chip backup,
     including `factory`, this unit's calibration and MACs).
 
-- **Physical access to the OS (affects MistUI today).** *Decided
-  sequencing:* serial lockdown — both the U-Boot console and OpenWRT's —
-  is targeted **after the bootloader is replaced**; the vendor
-  `bootstopkey` stopgap (a random 32-char stop string in `u-boot-env`,
-  read by `abortboot` before the `gl` fallback) is not being pursued.
-  Mechanisms are candidates, not decisions (see *Serial lockdown
-  candidates* below). Two paths need no bootloader work at all:
-  - *Serial root shell.* OpenWRT's `/usr/libexec/login.sh` drops the
-    serial console straight to a root shell unless
-    `system.@system[0].ttylogin='1'` — and `ttylogin` relies on a root
-    password, which §4.1 forbids. So today: open case + USB-UART →
-    root, no credential.
-  - *OpenWRT failsafe.* Reset button (or `f` on serial) during boot →
-    password-free root shell with the overlay mountable — and
-    dropbear's failsafe hook (`dropbear.failsafe`) also starts
-    password-free SSH on the LAN, so it is a network root login too. It
-    is also the owner's un-brick path (§4.1), so removing it is not
-    free.
-  - *What root (from either path, or the U-Boot console) realistically
-    yields:*
-    - Secrets: WireGuard private key (use the VPN as the user — past
-      traffic stays safe, WireGuard has forward secrecy); the on-device
-      CA key (name-constrained to `mist.lan`, but that is exactly the
-      admin origin — an on-path attacker can serve a trusted
-      `https://mist.lan` and relay a real WebAuthn login, getting a
-      session); the AP passphrase; saved uplink credentials. Passkey
-      public keys and the hashed recovery code are not useful.
-    - Persistence: a binary plus an `/etc/init.d` script and `rc.d`
-      link (procd), `rc.local`, crontab, hotplug or `uci-defaults`
-      hooks. Listing it in `/lib/upgrade/keep.d` (MistUI's own
-      mechanism) makes it survive keep-settings firmware updates.
-      Factory reset wipes the overlay; a modified squashfs needs a
-      reflash; `bootcmd` / bootloader changes survive both.
-    - What an implant does: it is the router, so it sees all LAN traffic
-      before the tunnel, can turn off the kill switch or DNS protection
-      while the UI still shows "protected", and can open its own
-      reverse shell — the GoodCloud scenario, with someone else holding
-      it.
-  - *Options (no decision yet):* serial login disabled in the image
-    (inittab) vs. gated some other way; failsafe kept vs. dropped vs.
-    replaced by an owner-proof path; encrypting secrets at rest (no
-    TPM on MT7628 — a key that lets the VPN come up unattended at boot
-    must live on the device, so real protection means the VPN waits for
-    the owner, e.g. a WebAuthn PRF unlock); a mistd self-check of
-    overlay contents (a rooted router can lie to it, so it only catches
-    clumsy tampering); tamper-evident seals.
-  - *Serial lockdown candidates (after the bootloader replacement):*
-    - U-Boot: build without a command interpreter (`CONFIG_CMDLINE=n`,
-      booting via bootstd — confirm on MIPS/MT7628 in the port),
-      compiled-in env, optionally `CONFIG_SILENT_CONSOLE`. As far as we
-      know the MT7628 has no boot-ROM UART download mode, so a USB-UART
-      alone would then yield nothing.
-    - OpenWRT, all via Image Builder `FILES=` overrides: an
-      `/etc/inittab` without the `::askconsole:` line (no shell on
-      serial); failsafe either off (`pi_preinit_no_failsafe="y"` in
-      `/lib/preinit/00_preinit.conf`) or wipe-only (replace
-      `99_10_failsafe_login` and `99_10_failsafe_dropbear` with a hook
-      that runs `firstboot -y` and reboots). These override files owned
-      by base-files/dropbear, so the image build must assert the
-      overridden files are the expected ones on each OpenWRT bump.
-    - Kernel console output stays: output only, SysRq is off in
-      OpenWRT's kernel config, and `console=ttyS0` comes from the
-      prebuilt DTB anyway.
-    - Owner access for debugging: a separate dev image, not a UI toggle.
+- **Physical access: the goal (decided 2026-12-08).** Kept simple, not
+  a defence against a lab: the serial port can only restart, factory
+  reset or reflash the router; the bootloader is hard to remove or
+  replace; and the OS checks the bootloader it booted from. A flash clip
+  on the chip still wins on this hardware (no root of trust, see above);
+  that is accepted.
+  - *Done (OS side), no bootloader work needed:*
+    - **Serial console: restart or factory reset only.** Stock OpenWRT's
+      `/usr/libexec/login.sh` logs the serial console in as root with no
+      password (`ttylogin` would need a root password, which §4.1
+      forbids). The image replaces it with one line that runs
+      `/usr/libexec/mistui-console`: type `reboot` or `reset` (then
+      `ERASE`), nothing else; Ctrl-C is ignored and init restarts it if
+      it exits. No passkey, as the reset button already does both.
+      Replaced, not `/etc/inittab`: inittab is a settings file, so a
+      keep-settings update would carry the stock one forward (seen on
+      the dev Mango). Image only (`scripts/image-files/`), because
+      base-files owns the file.
+    - **Failsafe off.** Holding reset (or `f` on serial) while booting
+      gave a password-free root shell on serial and on the LAN port, and
+      `mount_root` from there opens every setting and key.
+      `/lib/preinit/01_mistui_no_failsafe` sets
+      `pi_preinit_no_failsafe="y"`; it is read from the squashfs before
+      the overlay is mounted. Getting back in stays as §4.1 has it:
+      passkey, recovery code, factory reset (button held 5 s once
+      booted, or the console's `reset`). A broken firmware is reflashed
+      from the bootloader's recovery mode.
+    - **Bootloader check.** mistd hashes the `u-boot` partition (padding
+      stripped, the same hash as `scripts/check-bootloader.py`) and
+      Maintenance says what it is: a MistUI build; the vendor's,
+      recognised but open ("anyone holding the router can use its serial
+      console or recovery page..."); or unknown ("may have been
+      replaced"); plus whether `u-boot-env` has been written. Known
+      hashes are compiled in (`internal/maint/bootloader.go`). It reads
+      through the running kernel, so it catches a swapped or edited
+      bootloader, not one built to patch the kernel it boots.
+  - *Still open until the bootloader is replaced:* the vendor U-Boot's
+    serial console (`gl` stops autoboot; from its prompt any kernel
+    command line, e.g. `init=/bin/sh`, bypasses all of the above) and
+    its button recovery page (reads the old overlay, see *The button
+    leaks secrets* above; it also flashes a new U-Boot). The check above
+    names this on every vendor unit.
+  - *Bootloader side (MistUI U-Boot, after the serial adapter and SPI
+    programmer arrive):*
+    - No command interpreter (`CONFIG_CMDLINE=n`), compiled-in env,
+      no autoboot delay: serial input does nothing.
+    - Reset button held at power-on: recovery page that erases the
+      settings first, then writes only the `firmware` partition. It
+      never writes the bootloader, so replacing U-Boot needs the clip.
+    - Flash write-protect: on every boot, before Linux, set the
+      W25Q128's block-protect bits over the bottom 256 KB (`u-boot` +
+      `u-boot-env`) and lock the status register until power-off
+      (power-supply lock-down, not the one-time permanent lock). Nothing
+      running later, even root with its own kernel module, can then
+      write the bootloader. To verify on the chip: that this part
+      revision supports the lock-down, and that `factory` (calibration,
+      just above) stays writable or is protected deliberately.
+    - Its hash goes into `knownBootloaders` as `mistui`, so the check
+      above confirms it.
+  - *What root realistically yields* (unchanged; the reason for all of
+    this): the WireGuard key, the device CA key, the Wi-Fi passwords;
+    persistence through init scripts or `keep.d` that survives
+    keep-settings updates (not a factory reset); an implant that is the
+    router, seeing LAN traffic and able to lie in the UI.
 - **Separate LAN-side and WAN-side identities (to do).** The identity
   profile (§5, item 6) covers only the uplink — what the hotel network
   sees. The network MistUI broadcasts has its own fingerprint, visible to

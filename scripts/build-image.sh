@@ -77,6 +77,11 @@ stage_files() {
 	OUT="$IB_DIR/bin" ARCH="$ARCH" GOMIPS="$GOMIPS" "$ROOT/scripts/dev-deploy.sh" >/dev/null
 	install -m 0755 "$IB_DIR/bin/mistd" "$FILES_DIR/usr/bin/mistd"
 	cp -a "$ROOT/package/mistui/files/." "$FILES_DIR/"
+	# Files that replace ones OpenWRT's base-files owns (the serial
+	# console's login.sh), so they can't ship in the mistui package: image
+	# only. Not a settings file, so a keep-settings update can't carry the
+	# old one forward.
+	cp -a "$ROOT/scripts/image-files/." "$FILES_DIR/"
 }
 
 fetch_ib

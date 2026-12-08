@@ -36,11 +36,13 @@ type Service struct {
 	imagePath string
 	// detach starts a command that must outlive mistd (see package doc).
 	detach func(name string, args ...string) error
+	// root is where /proc/mtd and /dev live: "/" on the router.
+	root string
 }
 
 // NewService returns the production implementation.
 func NewService() *Service {
-	return &Service{run: run.Exec{}, imagePath: ImagePath, detach: detachExec}
+	return &Service{run: run.Exec{}, imagePath: ImagePath, detach: detachExec, root: "/"}
 }
 
 // NewServiceWithRunner is the test seam: commands go to r, detached
@@ -48,6 +50,9 @@ func NewService() *Service {
 func NewServiceWithRunner(r run.Runner, detach func(string, ...string) error, imagePath string) *Service {
 	return &Service{run: r, detach: detach, imagePath: imagePath}
 }
+
+// Bootloader reports the bootloader check (bootloader.go).
+func (s *Service) Bootloader() Bootloader { return CheckBootloader(s.root) }
 
 // detachExec starts name in its own session with stdio detached, so it
 // survives mistd's death when the command it runs kills every process.

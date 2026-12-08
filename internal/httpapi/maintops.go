@@ -24,8 +24,9 @@ func (s *Server) maintBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"board":     b,
-		"imageSize": s.maint.ImageSize(),
+		"board":      b,
+		"imageSize":  s.maint.ImageSize(),
+		"bootloader": s.maint.Bootloader(),
 	})
 }
 
