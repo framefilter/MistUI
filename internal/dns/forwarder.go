@@ -56,12 +56,11 @@ type Forwarder struct {
 // NewForwarder builds a forwarder that will listen on addr. Call Listen
 // before Serve.
 func NewForwarder(addr string) *Forwarder {
+	tr := newTransport(dialPinned)
+	tr.TLSClientConfig = upstreamTLS(nil, time.Now) // system roots; a clock that may be behind
 	f := &Forwarder{
-		addr: addr,
-		client: &http.Client{
-			Timeout:   exchangeTTL,
-			Transport: newTransport(dialPinned),
-		},
+		addr:   addr,
+		client: &http.Client{Timeout: exchangeTTL, Transport: tr},
 	}
 	f.provider.Store(providerByKey(DefaultProvider))
 	return f
