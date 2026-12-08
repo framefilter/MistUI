@@ -59,18 +59,32 @@ func NewForwarder(addr string) *Forwarder {
 	f := &Forwarder{
 		addr: addr,
 		client: &http.Client{
-			Timeout: exchangeTTL,
-			Transport: &http.Transport{
-				DialContext:         dialPinned,
-				ForceAttemptHTTP2:   true,
-				TLSHandshakeTimeout: 5 * time.Second,
-				IdleConnTimeout:     90 * time.Second,
-				MaxIdleConnsPerHost: 2,
-			},
+			Timeout:   exchangeTTL,
+			Transport: newTransport(dialPinned),
 		},
 	}
 	f.provider.Store(providerByKey(DefaultProvider))
 	return f
+}
+
+// newTransport is the upstream HTTP transport. One connection per
+// provider, all queries multiplexed over it (HTTP/2): left alone, Go dials
+// a fresh connection for every query that arrives before the first one is
+// up, and on a 288 MHz MIPS router a TLS handshake takes seconds. A burst
+// of queries — every boot, as the clock syncs and devices reconnect — then
+// ran eight handshakes at once, none finished inside exchangeTTL, every
+// query failed, and the next burst did it again: on the Mango, 48 of the
+// first 56 lookups after boot. With one connection the burst waits for a
+// single handshake (~3 s there) and then all goes through it.
+func newTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		DialContext:         dial,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 5 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConnsPerHost: 1,
+		MaxConnsPerHost:     1,
+	}
 }
 
 // dialPinned connects to the provider's pinned anycast addresses instead of
