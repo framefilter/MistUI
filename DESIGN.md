@@ -477,8 +477,32 @@ while one is authorized.
     locking serial alone buys little while this path exists.
   - First step: `scripts/check-bootloader.py` (read-only: copies
     `u-boot` / `u-boot-env` off the router, matches the image against
-    the published build, flags appended data and non-stock env vars) —
-    still to be run against the dev Mango.
+    the published build, flags appended data and non-stock env vars).
+    Run on the dev Mango (2026-12-07): its U-Boot is **not** the
+    published build: "U-Boot 1.1.3 (Apr 26 2018)", 125,552 bytes plus
+    zero padding, same features (`gl` stop string, web failsafe,
+    `run lu/lf/lc`). Probably just a factory build, but it means no unit
+    can be assumed to run the source we read, one more reason to replace
+    rather than audit. `u-boot-env` is all zeros: no environment, so
+    built-in defaults and no persistent `bootcmd` override.
+  - *Mainline U-Boot feasibility* (v2026.10, built, not flashed): MT7628
+    is upstream (`mt7628_rfb` has 128 MiB DDR2 like the Mango; DDR is
+    sized and calibrated by the SPL; `MT7628_ETH`, `MT7621_SPI` and
+    Winbond SPI-NOR drivers exist). `mt7628_rfb` as shipped:
+    `u-boot-with-spl.bin` = 145 KB. With `CMDLINE=n`,
+    `ENV_IS_NOWHERE`: **75 KB** of the 192 KB partition, no console to
+    break into. Booting then goes through `board_run_command()` (called
+    with `bootcmd` when there is no command line), so the board code
+    boots OpenWRT, checks the reset button and runs recovery in C.
+    Mango specifics (from its device tree): reset button GPIO 38, LEDs
+    GPIO 42/43/44, all active-low; W25Q128 16 MiB flash. Not upstream:
+    any HTTP server (only a `wget` client and the small TCP stack
+    fastboot uses), so the recovery page is ours to write. Hardware
+    needed before any flashing: a 3.3 V USB-UART (to RAM-load and test
+    builds from the vendor console without writing flash) and an SPI
+    programmer with a SOIC-8 clip (the only way back from a bad
+    bootloader write; first use is a verified full-chip backup,
+    including `factory`, this unit's calibration and MACs).
 
 - **Physical access to the OS (affects MistUI today).** *Decided
   sequencing:* serial lockdown — both the U-Boot console and OpenWRT's —

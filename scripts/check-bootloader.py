@@ -38,6 +38,17 @@ KNOWN_UBOOT = {
         ("GL.iNet MT300N-V2 published U-Boot (2019-03-13)", 122856),
 }
 
+# Builds found on real units that are NOT the published one, so cannot be
+# matched to source. Listed so a second unit with the same factory build is
+# recognised, but still reported: "seen before" is not "verified".
+# sha256 of the image with its padding (0xff or 0x00) stripped.
+SEEN_UBOOT = {
+    # The dev Mango, read 2026-12-07: "U-Boot 1.1.3 (Apr 26 2018 -
+    # 15:30:15)", the 'gl' stop string, web failsafe, `run lu/lf/lc`;
+    # padded with zeros, not 0xff.
+    "ac025acb3bed87633c7f0510e0f978b9e8dda503dc0de53771d327b80325ce34": "GL.iNet factory U-Boot, Apr 26 2018 (dev Mango)",
+}
+
 # The environment GL's build ships with (include/configs/rt2880.h); any
 # other value of these is worth a look.
 EXPECTED_ENV = {
@@ -95,13 +106,21 @@ def check_uboot(data):
         else:
             print(f"   tail: blank ({len(tail)} bytes of 0xff)")
     else:
-        end = len(data.rstrip(b"\xff"))
-        print("   !! image does NOT match any known build")
-        print(f"   used length {end} bytes, sha256(used) {hashlib.sha256(data[:end]).hexdigest()}")
+        # Factory-programmed units can be padded with zeros, not 0xff.
+        end = len(data.rstrip(b"\xff").rstrip(b"\x00"))
+        digest = hashlib.sha256(data[:end]).hexdigest()
+        if digest in SEEN_UBOOT:
+            print(f"   !! not the published build; seen before: {SEEN_UBOOT[digest]}")
+        else:
+            print("   !! image does NOT match any known build")
+        pad = data[end:]
+        kind = "0xff" if pad.count(0xFF) == len(pad) else "0x00" if pad.count(0) == len(pad) else "mixed"
+        print(f"   used length {end} bytes, sha256(used) {digest}; then {len(pad)} bytes of {kind} padding")
         ver = [s for s in data.split(b"\0") if b"U-Boot " in s][:1]
         if ver:
             print(f"   version string: {ver[0].decode(errors='replace').strip()}")
-        findings.append("unknown bootloader image")
+        findings.append("bootloader not the published build"
+                        if digest in SEEN_UBOOT else "unknown bootloader image")
     return findings
 
 
@@ -110,6 +129,11 @@ def check_env(data):
     print(f"\n== u-boot-env partition: {len(data)} bytes")
     if data.count(0xFF) == len(data):
         print("   blank — the bootloader uses its built-in defaults")
+        return findings
+    if data.count(0) == len(data):
+        # Seen on the dev Mango: a factory fill, not an environment. The CRC
+        # fails, so U-Boot uses its built-in defaults, as for blank.
+        print("   all zeros — no environment; the bootloader uses its built-in defaults")
         return findings
     stored = int.from_bytes(data[:4], "little")
     body = data[4:]
