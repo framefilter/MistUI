@@ -255,7 +255,12 @@ missing is something the user simply *cannot* configure (no LuCI fallback).
    is no plaintext bootstrap query). The firewall rejects plaintext port 53
    toward the WAN (OUTPUT and FORWARD), DNATs hardcoded client DNS into the
    encrypted path, and — while the kill switch is on — rejects DoH on the
-   raw WAN too, so "tunnel or nothing" includes name lookups.
+   raw WAN too, so "tunnel or nothing" includes name lookups. The router
+   has no battery-backed clock and boots at its firmware's build date until
+   NTP answers, and NTP's pool names go through this same DoH path; so a
+   provider certificate that is "not valid yet" on that clock is accepted
+   (still checked for name and CA, never when expired), or a router reset
+   months after its build would never get DNS or the time.
 6. **MAC privacy** — roll the uplink identity the hotel network sees. Not
    just the MAC: a bare locally-administered random MAC advertises itself
    as spoofed (the LA bit) and pairs oddly with the router's hostname. So
