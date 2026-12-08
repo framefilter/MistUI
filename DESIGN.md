@@ -82,6 +82,15 @@ divergence from BubbleUI is **no LuCI** — see the sole-surface point below.
   *from within MistUI*, dropbear runs **key-based only** (`PasswordAuth no`,
   root login gated, user-managed keys) — never a password login surface.
   Enabling it is itself gated behind a MistUI login.
+  *Built* (`internal/sshd`, Maintenance → SSH access): the image turns
+  dropbear off at first boot (stock OpenWRT ships it on, with password
+  logins and an empty root password — a root shell for anyone on the LAN
+  or the travel Wi-Fi); turning it on takes a passkey touch, writes
+  `authorized_keys`, and runs dropbear key-only, bound to the LAN. Only key
+  types the installed dropbear understands are accepted, read from its
+  binary: small targets build it RSA-only (the Mango's has no ed25519 or
+  ECDSA), and a key it can't use would otherwise be saved, shown, and
+  silently refused at login. Turning it off keeps the keys.
 - **Physical recovery is wipe-first.** *Decided.* The bootloader's
   hold-reset recovery stays — non-technical owners must be able to
   un-brick without tools — but it erases the config/keys before it

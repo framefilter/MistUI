@@ -522,3 +522,9 @@ footer { padding-top: 8px; font-size: 13px; }
   .card { animation: none; }
   * { transition: none !important; }
 }
+
+/* SSH keys (Maintenance → SSH access) */
+.ssh-keys { list-style: none; padding: 0; margin: 8px 0; }
+.ssh-keys li { padding: 4px 0; font-size: 13px; }
+.ssh-keys code { font-size: 12px; word-break: break-all; }
+#ssh-keys-in { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
