@@ -196,3 +196,74 @@ func TestSetProvider(t *testing.T) {
 		t.Fatal("unknown provider accepted")
 	}
 }
+
+// At first boot mistd starts before loopback is up: the bind fails, and the
+// forwarder must keep trying until it can, then answer — not give up and
+// leave dnsmasq pointed at nothing. Simulated by holding the port first.
+func TestForwarderRunRetriesBind(t *testing.T) {
+	ts := httptest.NewTLSServer(dohEcho(t))
+	t.Cleanup(ts.Close)
+	held, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := held.LocalAddr().String()
+
+	f := NewForwarder(addr)
+	f.url, f.client = ts.URL, ts.Client()
+	failed := make(chan int, 100)
+	up := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go f.Run(ctx, 20*time.Millisecond, func(n int, _ error) { failed <- n }, func() { close(up) })
+
+	for n := 0; n < 3; n++ { // several failed attempts while the port is taken
+		select {
+		case <-failed:
+		case <-up:
+			t.Fatal("bound a port that was taken")
+		case <-time.After(5 * time.Second):
+			t.Fatal("no retry")
+		}
+	}
+	held.Close() // "loopback comes up"
+	select {
+	case <-up:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never bound once the address was free")
+	}
+
+	c, err := net.Dial("udp", f.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write(sampleQuery); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, maxMsg)
+	if n, err := c.Read(buf); err != nil || n < 12 || buf[0] != 0xAB {
+		t.Fatalf("no answer after the late bind: n=%d err=%v", n, err)
+	}
+}
+
+// Cancelled while still unable to bind: Run returns instead of spinning.
+func TestForwarderRunStopsWhileWaiting(t *testing.T) {
+	held, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	f := NewForwarder(held.LocalAddr().String())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.Run(ctx, 10*time.Millisecond, nil, nil); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run kept going after cancel")
+	}
+}
