@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -59,7 +60,7 @@ func EnsureMaterial(dir, host string) (Material, error) {
 		return Material{}, err
 	}
 
-	caCert, caKey, err := loadCA(m.CAPath, caKeyPath)
+	caCert, caKey, err := loadCA(m.CAPath, caKeyPath, host)
 	if err != nil {
 		// Unusable or absent CA: mint a fresh one; the old leaf dies with it.
 		caCert, caKey, err = createCA(m.CAPath, caKeyPath, host)
@@ -79,7 +80,13 @@ func EnsureMaterial(dir, host string) (Material, error) {
 	return m, nil
 }
 
-func loadCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+// loadCA returns the stored CA only if it is one this code would have made
+// for host. Anything else (a CA from older code, or one planted by someone
+// who could write the flash, e.g. without the name constraint) is replaced
+// by a fresh one: the trust page serves this CA as the one to install, so a
+// broader CA here would be installed by the owner, and could then vouch for
+// any site.
+func loadCA(certPath, keyPath, host string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	cert, err := readCert(certPath)
 	if err != nil {
 		return nil, nil, err
@@ -94,6 +101,12 @@ func loadCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, err
 	}
 	if !cert.IsCA || time.Now().After(cert.NotAfter.Add(-renewBefore)) {
 		return nil, nil, errors.New("certgen: CA unusable or expiring")
+	}
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return nil, nil, errors.New("certgen: CA key does not match the CA certificate")
+	}
+	if err := checkCAProfile(cert, host); err != nil {
+		return nil, nil, err
 	}
 	return cert, key, nil
 }
@@ -119,8 +132,13 @@ func createCA(certPath, keyPath, host string) (*x509.Certificate, *ecdsa.Private
 		KeyUsage:              x509.KeyUsageCertSign,
 		// The teeth: this CA can never vouch for anything but the UI
 		// hostname, so installing it grants no MITM power elsewhere.
+		// A name type without a constraint is unconstrained (RFC 5280
+		// 4.2.1.10), so IP addresses are excluded outright, and the EKU
+		// keeps it to TLS server certificates (no S/MIME, no code signing).
 		PermittedDNSDomainsCritical: true,
 		PermittedDNSDomains:         []string{host},
+		ExcludedIPRanges:            allIPs(),
+		ExtKeyUsage:                 []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -238,4 +256,45 @@ func writePEM(path, typ string, der []byte, mode os.FileMode) error {
 		return err
 	}
 	return f.Close()
+}
+
+func allIPs() []*net.IPNet {
+	return []*net.IPNet{
+		{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
+		{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
+	}
+}
+
+// checkCAProfile is the inverse of createCA's template: the limits that make
+// it safe for an owner to install this CA.
+func checkCAProfile(ca *x509.Certificate, host string) error {
+	bad := func(what string) error { return fmt.Errorf("certgen: CA %s", what) }
+	switch {
+	case ca.MaxPathLen != 0 || !ca.MaxPathLenZero:
+		return bad("may sign other CAs")
+	case !ca.PermittedDNSDomainsCritical:
+		return bad("name constraints are not critical")
+	case len(ca.PermittedDNSDomains) != 1 || ca.PermittedDNSDomains[0] != host:
+		return bad("is not limited to " + host)
+	case len(ca.PermittedIPRanges) != 0 || !excludesAllIPs(ca.ExcludedIPRanges):
+		return bad("is not barred from IP addresses")
+	case len(ca.PermittedEmailAddresses) != 0 || len(ca.PermittedURIDomains) != 0:
+		return bad("permits other name types")
+	case len(ca.ExtKeyUsage) != 1 || ca.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth || len(ca.UnknownExtKeyUsage) != 0:
+		return bad("is not limited to TLS servers")
+	}
+	return nil
+}
+
+func excludesAllIPs(r []*net.IPNet) bool {
+	var v4, v6 bool
+	for _, n := range r {
+		ones, bits := n.Mask.Size()
+		if ones != 0 {
+			continue
+		}
+		v4 = v4 || bits == 32
+		v6 = v6 || bits == 128
+	}
+	return v4 && v6
 }
